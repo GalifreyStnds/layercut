@@ -1,9 +1,9 @@
 package com.combs.layercut
 
+import androidx.media3.common.OverlaySettings
+import androidx.media3.common.VideoCompositorSettings
 import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.effect.OverlaySettings
-import androidx.media3.effect.VideoCompositorSettings
 import com.combs.layercut.core.Layer
 import com.combs.layercut.core.Layers
 import com.combs.layercut.core.Watermark

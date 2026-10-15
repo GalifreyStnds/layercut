@@ -2,11 +2,10 @@ package com.combs.layercut
 
 import android.content.Context
 import android.net.Uri
-import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.audio.AudioProcessor
-import androidx.media3.common.audio.SpeedProvider
+import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Brightness
@@ -17,6 +16,7 @@ import androidx.media3.effect.GaussianBlur
 import androidx.media3.effect.HslAdjustment
 import androidx.media3.effect.RgbMatrix
 import androidx.media3.effect.ScaleAndRotateTransformation
+import androidx.media3.effect.SpeedChangeEffect
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -118,21 +118,31 @@ object CompositionFactory {
         val builder = EditedMediaItem.Builder(item)
             .setRemoveAudio(removeAudio)
             .setEffects(Effects(audioProcessors(clip), videoEffects))
-        if (clip.speed != 1f) builder.setSpeed(constantSpeed(clip.speed))
         return builder.build()
     }
 
     private fun audioProcessors(clip: Clip): List<AudioProcessor> {
+        val processors = mutableListOf<AudioProcessor>()
+        // Speed first, so the gain and fades below work on the sped-up timeline the viewer hears.
+        if (clip.speed != 1f) {
+            processors += SonicAudioProcessor().apply {
+                setSpeed(clip.speed)
+                setPitch(1f)
+            }
+        }
         val volume = if (clip.muted) 0f else clip.volume
         val needsGain = volume != 1f || clip.fadeInMs > 0 || clip.fadeOutMs > 0
-        if (!needsGain) return emptyList()
-        return listOf(
-            GainAudioProcessor(volume, clip.fadeInMs * US_PER_MS, clip.fadeOutMs * US_PER_MS, clip.durationMs * US_PER_MS),
-        )
+        if (needsGain) {
+            processors += GainAudioProcessor(
+                volume, clip.fadeInMs * US_PER_MS, clip.fadeOutMs * US_PER_MS, clip.durationMs * US_PER_MS,
+            )
+        }
+        return processors
     }
 
     private fun videoEffects(clip: Clip, backdrop: Boolean): List<Effect> {
         val effects = mutableListOf<Effect>()
+        if (clip.speed != 1f) effects += SpeedChangeEffect(clip.speed)
         val crop = clip.crop
         if (!crop.isNone) {
             effects += Crop(-1f + 2f * crop.left, 1f - 2f * crop.right, -1f + 2f * crop.bottom, 1f - 2f * crop.top)
@@ -153,11 +163,5 @@ object CompositionFactory {
         }
         if (backdrop) effects += GaussianBlur(BACKDROP_BLUR_SIGMA)
         return effects
-    }
-
-    private fun constantSpeed(speed: Float): SpeedProvider = object : SpeedProvider {
-        override fun getSpeed(timeUs: Long): Float = speed
-
-        override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
     }
 }
