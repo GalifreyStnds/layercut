@@ -525,10 +525,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             _state.update { it.copy(project = next) }
             true
         } catch (e: TimelineException) {
-            if (!silent) {
-                AppLog.warn("edit_rejected", fields = arrayOf("reason" to e.message))
-                postMessage(R.string.msg_edit_rejected)
-            }
+            // Silent edits come from drags that fire many times a second, so they skip the on-screen
+            // message. They still log, so a control that seems dead can be traced in Logcat.
+            AppLog.warn("edit_rejected", fields = arrayOf("reason" to e.message, "silent" to silent))
+            if (!silent) postMessage(R.string.msg_edit_rejected)
             false
         }
     }
