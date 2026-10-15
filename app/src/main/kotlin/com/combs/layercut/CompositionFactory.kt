@@ -1,7 +1,6 @@
 package com.combs.layercut
 
 import android.net.Uri
-import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.transformer.Composition
@@ -35,23 +34,18 @@ object CompositionFactory {
         val visual = project.tracks.filter { it.kind == TrackKind.VISUAL && it.clips.isNotEmpty() }
         val audio = project.tracks.filter { it.kind == TrackKind.AUDIO && it.clips.isNotEmpty() }
         val orderedVisual = if (FIRST_SEQUENCE_IS_BOTTOM) visual else visual.asReversed()
-        val sequences = orderedVisual.map(::visualSequence) + audio.map(::audioSequence)
+        val sequences = (orderedVisual + audio).map(::buildSequence)
         if (sequences.isEmpty()) return null
-        return Composition.Builder(sequences).build()
+        // Video clips carry their own sound, and image or gap stretches need silence to stay in sync.
+        // Forcing an audio track makes Media3 generate that silence. The API is deprecated in newer
+        // Media3 releases in favor of track-typed sequences. Move to those when the project upgrades.
+        val hasSound = (visual + audio).any { track -> track.clips.any { it.type != ClipType.IMAGE } }
+        @Suppress("DEPRECATION")
+        return Composition.Builder(sequences).experimentalSetForceAudioTrack(hasSound).build()
     }
 
-    private fun visualSequence(track: Track): EditedMediaItemSequence {
-        val hasVideo = track.clips.any { it.type == ClipType.VIDEO }
-        // Video clips carry their own sound. Image-only layers have no audio to carry.
-        val trackTypes = if (hasVideo) setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO) else setOf(C.TRACK_TYPE_VIDEO)
-        return buildSequence(track, trackTypes)
-    }
-
-    private fun audioSequence(track: Track): EditedMediaItemSequence =
-        buildSequence(track, setOf(C.TRACK_TYPE_AUDIO))
-
-    private fun buildSequence(track: Track, trackTypes: Set<Int>): EditedMediaItemSequence {
-        val builder = EditedMediaItemSequence.Builder(trackTypes)
+    private fun buildSequence(track: Track): EditedMediaItemSequence {
+        val builder = EditedMediaItemSequence.Builder()
         var cursorMs = 0L
         for (clip in track.clips) {
             val gapMs = clip.timelineStartMs - cursorMs
