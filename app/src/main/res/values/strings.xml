@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LayerCut</string>
+
+    <string name="preview_description">Video preview</string>
+    <string name="play">Play</string>
+    <string name="pause">Pause</string>
+    <string name="seek_label">Playhead position</string>
+
+    <string name="add_media">Add video or image</string>
+    <string name="add_audio">Add audio</string>
+    <string name="split">Split</string>
+    <string name="delete_clip">Delete</string>
+    <string name="undo">Undo</string>
+
+    <string name="msg_edit_rejected">That edit is not allowed here. Clips cannot overlap, and trims stay inside the source.</string>
+    <string name="msg_import_failed">Could not import that file. Try a different one.</string>
+    <string name="msg_select_clip_first">Select a clip first.</string>
+    <string name="msg_preview_failed">Preview failed. Try removing the last clip you added.</string>
+
+    <string name="empty_hint">Add a video or image to start.</string>
+
+    <string name="layer_label">Layer %1$d</string>
+    <string name="audio_label">Audio</string>
+    <string name="active_track_selected">%1$s, active. New media goes here.</string>
+    <string name="active_track_select">%1$s. Tap to make active.</string>
+
+    <string name="type_video">Video</string>
+    <string name="type_image">Image</string>
+    <string name="type_audio">Audio</string>
+    <string name="clip_description">%1$s clip, %2$s, starts at %3$s</string>
+    <string name="clip_selected">Selected</string>
+
+    <string name="action_trim_start_earlier">Trim start earlier</string>
+    <string name="action_trim_start_later">Trim start later</string>
+    <string name="action_trim_end_earlier">Trim end earlier</string>
+    <string name="action_trim_end_later">Trim end later</string>
+    <string name="action_move_earlier">Move earlier</string>
+    <string name="action_move_later">Move later</string>
+
+    <string name="handle_trim_start">Drag to trim clip start</string>
+    <string name="handle_trim_end">Drag to trim clip end</string>
+</resources>
