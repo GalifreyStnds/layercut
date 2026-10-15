@@ -224,7 +224,8 @@ private fun Ruler(durationMs: Long, width: Dp) {
         while (second <= totalSeconds) {
             val x = second * dps.dp.toPx()
             drawLine(Palette.Divider, Offset(x, size.height - 6.dp.toPx()), Offset(x, size.height), strokeWidth = 1.dp.toPx())
-            drawText(measurer, clockLabel(second), Offset(x + 3.dp.toPx(), 2.dp.toPx()), style)
+            // Measured without a width limit, so a label near the edge never wraps or fails to lay out.
+            drawText(measurer.measure(clockLabel(second), style), topLeft = Offset(x + 3.dp.toPx(), 2.dp.toPx()))
             second += stepSeconds
         }
     }

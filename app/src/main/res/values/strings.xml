@@ -187,4 +187,8 @@
     <string name="more_options">More options</string>
     <string name="project_cover">Project cover</string>
     <string name="tab_audio_volume">Volume</string>
+    <string name="crash_title">LayerCut closed unexpectedly</string>
+    <string name="crash_body">Copy this and send it to your developer. It stays on this phone until you do.</string>
+    <string name="crash_copy">Copy</string>
+    <string name="crash_dismiss">Dismiss</string>
 </resources>
