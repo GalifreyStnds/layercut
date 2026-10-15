@@ -40,6 +40,10 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -86,6 +90,8 @@ import kotlinx.coroutines.withContext
 private const val PREVIEW_SHORT_SIDE = 540
 private const val PREVIEW_FPS = 30
 private const val REBUILD_DEBOUNCE_MS = 400L
+private const val READY_TIMEOUT_MS = 15_000L
+private const val OVERLAY_SCRIM_ARGB = 0xCC000000
 private const val PLAYHEAD_POLL_MS = 33L
 private const val AUDIO_MIME = "audio/*"
 private const val ZOOM_STEP = 1.5f
@@ -110,9 +116,20 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
     var showText by remember { mutableStateOf(false) }
     var showStickers by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    // True from the moment a rebuild starts until the preview is ready, so edits cannot land on a stale picture.
+    var rebuilding by remember { mutableStateOf(false) }
     val durationMs = state.project.durationMs
 
-    val preview = remember { PreviewController(context, onError = viewModel::reportPreviewFailure) }
+    val preview = remember {
+        PreviewController(
+            context,
+            onError = {
+                rebuilding = false
+                viewModel.reportPreviewFailure()
+            },
+            onReady = { rebuilding = false },
+        )
+    }
     DisposableEffect(Unit) { onDispose { preview.release() } }
 
     // Placement edits (position, size, turn, opacity, animation) update the running preview at once.
@@ -130,11 +147,22 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         if (onlyCopyChanged) snapshotFlow { playing }.first { !it }
         delay(REBUILD_DEBOUNCE_MS)
         playheadMs = playheadMs.coerceAtMost(durationMs)
-        val composition = withContext(Dispatchers.Default) {
-            CompositionFactory.build(context, state.project, PREVIEW_SHORT_SIDE, exportFps = PREVIEW_FPS, preview = true)
+        var loaded = false
+        try {
+            rebuilding = true
+            val composition = withContext(Dispatchers.Default) {
+                CompositionFactory.build(context, state.project, PREVIEW_SHORT_SIDE, exportFps = PREVIEW_FPS, preview = true)
+            }
+            loadedKey = key
+            preview.load(composition, durationMs, playheadMs, playWhenReady = playing)
+            loaded = true
+            // The player reports ready through onReady. This timeout only stops a stuck load from locking the editor.
+            if (composition != null) delay(READY_TIMEOUT_MS)
+            rebuilding = false
+        } finally {
+            // Cancelled before the load began: nothing is coming to clear the overlay.
+            if (!loaded) rebuilding = false
         }
-        loadedKey = key
-        preview.load(composition, durationMs, playheadMs, playWhenReady = playing)
     }
 
     LaunchedEffect(playing) { viewModel.setPreviewBusy(playing) }
@@ -344,6 +372,30 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                     onDelete = viewModel::deleteSelected,
                 )
             }
+        }
+        if (rebuilding) PreviewBusyOverlay()
+    }
+}
+
+/** Dims the editor and swallows every touch while the preview rebuilds, so no edit lands on a stale picture. */
+@Composable
+private fun PreviewBusyOverlay() {
+    val label = stringResource(R.string.preview_updating)
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color(OVERLAY_SCRIM_ARGB))
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) awaitPointerEvent().changes.forEach { it.consume() }
+                }
+            }
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            CircularProgressIndicator(color = Palette.Accent)
+            Text(label, style = MaterialTheme.typography.titleSmall, color = Color.White)
         }
     }
 }

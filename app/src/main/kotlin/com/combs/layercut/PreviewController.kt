@@ -22,6 +22,7 @@ import com.combs.layercut.core.Watermark
 class PreviewController(
     private val context: Context,
     private val onError: () -> Unit,
+    private val onReady: () -> Unit,
 ) {
     private var player: CompositionPlayer? = null
     private var surfaceView: SurfaceView? = null
@@ -72,6 +73,7 @@ class PreviewController(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 AppLog.info("preview_state", fields = arrayOf("state" to playbackState))
+                if (playbackState == Player.STATE_READY) onReady()
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {

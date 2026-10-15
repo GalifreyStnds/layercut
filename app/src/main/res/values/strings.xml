@@ -192,4 +192,5 @@
     <string name="crash_copy">Copy</string>
     <string name="crash_dismiss">Dismiss</string>
     <string name="proxy_optimizing">Optimizing preview for smoother playback (%1$d left)</string>
+    <string name="preview_updating">Updating preview…</string>
 </resources>
