@@ -48,6 +48,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -79,11 +80,12 @@ import com.combs.layercut.core.previewKey
 import com.combs.layercut.core.formatTimecode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 private const val PREVIEW_SHORT_SIDE = 540
 private const val PREVIEW_FPS = 30
-private const val REBUILD_DEBOUNCE_MS = 250L
+private const val REBUILD_DEBOUNCE_MS = 400L
 private const val PLAYHEAD_POLL_MS = 33L
 private const val AUDIO_MIME = "audio/*"
 private const val ZOOM_STEP = 1.5f
@@ -123,6 +125,9 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
             preview.updatePlacement(Layers.from(state.project, includeBackdrops = false), state.project.watermark)
             return@LaunchedEffect
         }
+        // A finished preview copy swaps in only while paused, so it never interrupts playback.
+        val onlyCopyChanged = preview.isLoaded && loadedKey?.first == key.first
+        if (onlyCopyChanged) snapshotFlow { playing }.first { !it }
         delay(REBUILD_DEBOUNCE_MS)
         playheadMs = playheadMs.coerceAtMost(durationMs)
         val composition = withContext(Dispatchers.Default) {
@@ -131,6 +136,8 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         loadedKey = key
         preview.load(composition, durationMs, playheadMs, playWhenReady = playing)
     }
+
+    LaunchedEffect(playing) { viewModel.setPreviewBusy(playing) }
 
     LaunchedEffect(playing) {
         while (playing) {

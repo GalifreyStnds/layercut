@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -436,6 +437,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private var proxyJob: Job? = null
+    private val previewBusy = MutableStateFlow(false)
+
+    /** Tells the proxy queue to hold off while the preview is playing, so the two do not fight over the phone's video chips. */
+    fun setPreviewBusy(busy: Boolean) {
+        previewBusy.value = busy
+    }
 
     /**
      * Shrinks large videos into small preview copies, one at a time, in the background. The editor
@@ -452,6 +459,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val todo = withContext(Dispatchers.IO) { pendingProxySources(store) }
                 _state.update { it.copy(proxiesPending = todo.size) }
                 val next = todo.firstOrNull() ?: break
+                previewBusy.first { busy -> !busy }
                 // A failed attempt is recorded by the generator, so the same file is never retried in a loop.
                 if (generator.generate(next)) _state.update { it.copy(proxyVersion = it.proxyVersion + 1) }
             }

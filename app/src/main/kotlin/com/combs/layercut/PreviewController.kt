@@ -29,6 +29,17 @@ class PreviewController(
     private var compositor: LayerCompositor? = null
     private val handler = Handler(Looper.getMainLooper())
     private val endScrubbing = Runnable { player?.setScrubbingModeEnabled(false) }
+    private var redrawScheduled = false
+    private val redraw = Runnable {
+        redrawScheduled = false
+        val current = player ?: return@Runnable
+        when {
+            current.isPlaying -> Unit
+            current.playbackState == Player.STATE_READY -> current.seekTo(current.currentPosition)
+            // Still loading or seeking. Try again shortly instead of piling seeks on top of each other.
+            current.playbackState == Player.STATE_BUFFERING -> scheduleRedraw()
+        }
+    }
 
     /** True once a composition is loaded and edits can be applied live. */
     val isLoaded: Boolean get() = player != null
@@ -44,7 +55,9 @@ class PreviewController(
 
     /** Replaces the player with one playing [composition], parked at [startMs]. A null composition just clears it. */
     fun load(composition: Composition?, projectDurationMs: Long, startMs: Long, playWhenReady: Boolean) {
+        val started = android.os.SystemClock.elapsedRealtime()
         release()
+        val releasedAt = android.os.SystemClock.elapsedRealtime()
         durationMs = projectDurationMs
         compositor = composition?.videoCompositorSettings as? LayerCompositor
         if (composition == null) return
@@ -83,6 +96,13 @@ class PreviewController(
         next.seekTo(startMs.coerceIn(0L, durationMs))
         next.playWhenReady = playWhenReady
         player = next
+        AppLog.info(
+            "preview_built",
+            fields = arrayOf(
+                "releaseMs" to (releasedAt - started),
+                "createMs" to (android.os.SystemClock.elapsedRealtime() - releasedAt),
+            ),
+        )
     }
 
     fun play() {
@@ -114,16 +134,26 @@ class PreviewController(
     fun updatePlacement(layers: List<Layer>, watermark: Watermark) {
         val current = player ?: return
         compositor?.update(layers, watermark)
-        if (!current.isPlaying) current.seekTo(current.currentPosition)
+        if (!current.isPlaying) scheduleRedraw()
+    }
+
+    /** A slider drag fires dozens of updates a second. Re-render at most a few times a second instead. */
+    private fun scheduleRedraw() {
+        if (redrawScheduled) return
+        redrawScheduled = true
+        handler.postDelayed(redraw, REDRAW_INTERVAL_MS)
     }
 
     fun release() {
         handler.removeCallbacks(endScrubbing)
+        handler.removeCallbacks(redraw)
+        redrawScheduled = false
         player?.release()
         player = null
     }
 
     private companion object {
         const val SCRUBBING_IDLE_MS = 300L
+        const val REDRAW_INTERVAL_MS = 120L
     }
 }
