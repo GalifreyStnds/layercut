@@ -19,7 +19,9 @@ import java.io.File
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,9 +33,21 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** Where an export stands. The editor shows a dialog for every state except [Idle]. */
+sealed interface ExportState {
+    data object Idle : ExportState
+
+    data class Running(val progress: Float) : ExportState
+
+    data class Done(val uri: Uri) : ExportState
+
+    data object Failed : ExportState
+}
+
 data class EditorUiState(
     val project: Project = Project.empty(),
     val inEditor: Boolean = false,
+    val export: ExportState = ExportState.Idle,
     val projects: List<ProjectSummary> = emptyList(),
     val selectedClipId: String? = null,
     val activeTrackId: String = BASE_TRACK_ID,
@@ -139,6 +153,45 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     /** The folder for media this project owns, such as freeze frames and voiceovers. */
     fun mediaDir(): File = store.mediaDir(_state.value.project.id)
+
+    // Export
+
+    private var exportJob: Job? = null
+
+    /** Renders the project and saves it to the gallery. Progress and the result arrive through [EditorUiState.export]. */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun startExport() {
+        if (exportJob?.isActive == true) return
+        val project = _state.value.project
+        if (project.durationMs == 0L) {
+            postMessage(R.string.msg_nothing_to_export)
+            return
+        }
+        val requestId = newId()
+        AppLog.info("export_started", requestId, "shortSide" to project.export.shortSide, "fps" to project.export.fps)
+        _state.update { it.copy(export = ExportState.Running(0f)) }
+        exportJob = viewModelScope.launch {
+            try {
+                val uri = ExportRunner(getApplication()).export(project) { progress ->
+                    _state.update { s -> if (s.export is ExportState.Running) s.copy(export = ExportState.Running(progress)) else s }
+                }
+                AppLog.info("export_finished", requestId)
+                _state.update { it.copy(export = ExportState.Done(uri)) }
+            } catch (e: CancellationException) {
+                _state.update { it.copy(export = ExportState.Idle) }
+                throw e
+            } catch (e: ExportFailedException) {
+                AppLog.error("export_failed", e, requestId)
+                _state.update { it.copy(export = ExportState.Failed) }
+            }
+        }
+    }
+
+    fun cancelExport() {
+        exportJob?.cancel()
+    }
+
+    fun dismissExport() = _state.update { it.copy(export = ExportState.Idle) }
 
     // Selection
 

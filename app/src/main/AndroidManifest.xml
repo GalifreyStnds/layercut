@@ -2,11 +2,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!--
-        No permissions are requested. Media comes in through the system photo picker and the
-        document picker. Stage 2 export saves through MediaStore, which needs no permission
-        on Android 10+. It will add WRITE_EXTERNAL_STORAGE with maxSdkVersion 28 for Android 8 and 9.
+        Media comes in through the document picker. Export saves through MediaStore, which needs no
+        permission on Android 10+. Android 8 and 9 need write access to shared storage, so that
+        permission is capped at API 28. Voiceover recording needs the microphone.
         There is deliberately no INTERNET permission: the app is offline only.
     -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <application
         android:allowBackup="false"

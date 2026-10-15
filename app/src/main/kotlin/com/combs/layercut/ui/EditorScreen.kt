@@ -1,5 +1,8 @@
 package com.combs.layercut.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -41,6 +44,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -50,6 +54,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.util.UnstableApi
 import com.combs.layercut.CompositionFactory
 import com.combs.layercut.EditorViewModel
+import com.combs.layercut.ExportState
 import com.combs.layercut.PreviewController
 import com.combs.layercut.R
 import com.combs.layercut.core.CanvasAspect
@@ -98,6 +103,17 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
     }
 
     BackHandler(onBack = viewModel::closeProject)
+
+    val storagePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) viewModel.startExport()
+    }
+    val startExport: () -> Unit = {
+        val needsPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+            PackageManager.PERMISSION_GRANTED
+        if (needsPermission) storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE) else viewModel.startExport()
+    }
+    ExportDialog(state.export, onCancel = viewModel::cancelExport, onDismiss = viewModel::dismissExport)
 
     // Save whenever the app leaves the screen so nothing is lost if Android ends the process.
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -168,6 +184,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
 
             Toolbar(
                 onProjects = viewModel::closeProject,
+                onExport = startExport,
                 onAddMedia = { pickVisual.launch(VISUAL_MIME_TYPES) },
                 onAddAudio = { pickAudio.launch(arrayOf(AUDIO_MIME)) },
                 onSplit = { viewModel.splitSelected(playheadMs) },
@@ -246,6 +263,7 @@ private fun TransportBar(
 @Composable
 private fun Toolbar(
     onProjects: () -> Unit,
+    onExport: () -> Unit,
     onAddMedia: () -> Unit,
     onAddAudio: () -> Unit,
     onSplit: () -> Unit,
@@ -257,6 +275,7 @@ private fun Toolbar(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         FilledTonalButton(onClick = onProjects) { Text(stringResource(R.string.projects)) }
+        Button(onClick = onExport) { Text(stringResource(R.string.export)) }
         FilledTonalButton(onClick = onAddMedia) { Text(stringResource(R.string.add_media)) }
         FilledTonalButton(onClick = onAddAudio) { Text(stringResource(R.string.add_audio)) }
         FilledTonalButton(onClick = onSplit) { Text(stringResource(R.string.split)) }

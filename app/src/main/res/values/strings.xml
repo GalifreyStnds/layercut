@@ -14,6 +14,15 @@
     <string name="undo">Undo</string>
     <string name="projects">Projects</string>
     <string name="open">Open</string>
+    <string name="export">Export</string>
+    <string name="export_title_running">Exporting video</string>
+    <string name="export_progress">%1$d percent. Keep the app open.</string>
+    <string name="export_title_done">Saved to your gallery</string>
+    <string name="export_body_done">Find it in Movies, in the LayerCut folder.</string>
+    <string name="export_title_failed">Export failed</string>
+    <string name="export_body_failed">Try a lower resolution or frame rate in export settings, or remove the last clip you added.</string>
+    <string name="export_need_storage">Storage permission is needed to save to your gallery on this Android version.</string>
+    <string name="close">Close</string>
 
     <string name="msg_edit_rejected">That edit is not allowed here. Clips cannot overlap, and trims stay inside the source.</string>
     <string name="msg_import_failed">Could not import that file. Try a different one.</string>
@@ -21,6 +30,7 @@
     <string name="msg_preview_failed">Preview failed. Try removing the last clip you added.</string>
 
     <string name="msg_project_open_failed">Could not open that project.</string>
+    <string name="msg_nothing_to_export">Add something to the timeline before exporting.</string>
     <string name="msg_save_failed">Could not save your project. Free some storage space.</string>
 
     <string name="home_title">Projects</string>
