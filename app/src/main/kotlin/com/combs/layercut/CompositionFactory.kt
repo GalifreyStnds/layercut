@@ -62,10 +62,10 @@ object CompositionFactory {
         val imageFps = maxOf(DEFAULT_FRAME_RATE, exportFps ?: DEFAULT_FRAME_RATE)
         // Every picture layer lasts the full project, so no input ends early and freezes on its last frame.
         val sequences = layers.map { layer ->
-            buildSequence(layer.clips, project.durationMs) {
+            buildSequence(layer.clips, project.durationMs, isPicture = true) {
                 toVisualItem(it, layer, text, generated, project, canvasW, shortSide, imageFps)
             }
-        } + audioTracks.map { track -> buildSequence(track.clips, 0L, ::toAudioItem) }
+        } + audioTracks.map { track -> buildSequence(track.clips, 0L, isPicture = false, ::toAudioItem) }
 
         // Video clips carry their own sound, and image or gap stretches need silence to stay in sync.
         // Forcing an audio track makes Media3 generate that silence. The API is deprecated in newer
@@ -82,8 +82,17 @@ object CompositionFactory {
             .build()
     }
 
-    private fun buildSequence(clips: List<Clip>, totalMs: Long, toItem: (Clip) -> EditedMediaItem): EditedMediaItemSequence {
+    private fun buildSequence(
+        clips: List<Clip>,
+        totalMs: Long,
+        isPicture: Boolean,
+        toItem: (Clip) -> EditedMediaItem,
+    ): EditedMediaItemSequence {
+        // A sequence that starts with a gap must say which kind of track it carries.
+        @Suppress("DEPRECATION")
         val builder = EditedMediaItemSequence.Builder()
+            .experimentalSetForceVideoTrack(isPicture)
+            .experimentalSetForceAudioTrack(!isPicture)
         var cursorMs = 0L
         for (clip in clips.sortedBy { it.timelineStartMs }) {
             val gapMs = clip.timelineStartMs - cursorMs
