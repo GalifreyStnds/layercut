@@ -47,7 +47,8 @@ object CompositionFactory {
     private fun buildSequence(track: Track): EditedMediaItemSequence {
         val builder = EditedMediaItemSequence.Builder()
         var cursorMs = 0L
-        for (clip in track.clips) {
+        // Text clips are drawn by the compositor in a later increment, so they are skipped here.
+        for (clip in track.clips.filter { it.type != ClipType.TEXT }) {
             val gapMs = clip.timelineStartMs - cursorMs
             if (gapMs > 0) builder.addGap(gapMs * US_PER_MS)
             builder.addItem(toEditedItem(clip))
@@ -66,6 +67,7 @@ object CompositionFactory {
                     .setFrameRate(IMAGE_FRAME_RATE)
                     .build()
             }
+            ClipType.TEXT -> throw IllegalStateException("Text clips are not built as media items.")
             ClipType.VIDEO, ClipType.AUDIO -> {
                 val clipping = MediaItem.ClippingConfiguration.Builder()
                     .setStartPositionMs(clip.sourceInMs)

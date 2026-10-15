@@ -301,6 +301,7 @@ private fun typeName(type: ClipType): String = stringResource(
         ClipType.VIDEO -> R.string.type_video
         ClipType.IMAGE -> R.string.type_image
         ClipType.AUDIO -> R.string.type_audio
+        ClipType.TEXT -> R.string.type_text
     },
 )
 
@@ -309,6 +310,7 @@ private fun clipColor(type: ClipType): Color = when (type) {
     ClipType.VIDEO -> Color(0xFF8AB4F8)
     ClipType.IMAGE -> Color(0xFF81C995)
     ClipType.AUDIO -> Color(0xFFFDD663)
+    ClipType.TEXT -> Color(0xFFF28B82)
 }
 
 private fun msToDp(ms: Long): Dp = (ms / MS_PER_SECOND * DP_PER_SECOND).dp

@@ -28,6 +28,7 @@
     <string name="type_video">Video</string>
     <string name="type_image">Image</string>
     <string name="type_audio">Audio</string>
+    <string name="type_text">Text</string>
     <string name="clip_description">%1$s clip, %2$s, starts at %3$s</string>
     <string name="clip_selected">Selected</string>
 
