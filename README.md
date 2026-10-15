@@ -4,7 +4,8 @@ Offline, lightweight, layered video editor for Android. Personal use. No account
 
 ## What it does
 
-- Import video and images (document picker, access kept across restarts). Add audio files.
+- Import video and images from the gallery picker. Each pick is copied into the project, so it survives the picker's temporary access. Audio files come from the file picker.
+- Editor layout: preview, transport, a timeline with a fixed center playhead (drag the timeline to scrub), and a bottom tool strip that changes when a clip is selected.
 - Three picture layers plus one audio track. Trim, split, move, duplicate, drag between layers, undo.
 - Per clip: speed, volume, fade in and out, mute, detach audio, position, size, rotation, opacity,
   keyframes, crop, 90 degree turns, flips, fit or fill or original size, blurred background,
@@ -49,6 +50,6 @@ The app compiles and the core tests pass in CI. Nothing here has run on a phone 
 4. **Canvas background color** is always black.
 5. **Long exports** need the app open and the screen on. There is no background service.
 6. **Edits rebuild the preview** after a short pause. Long timelines may flicker.
-7. **Moved or deleted source files** break the clips that use them.
+7. **Deleting the app's data** removes imported media. Projects hold their own copies.
 8. **Image rotation** from EXIF is probed for sizing. Whether the pipeline rotates the pixels the same way is untested.
 9. **Android 8 and 9** ask for storage permission before export.
