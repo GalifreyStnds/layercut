@@ -2,68 +2,53 @@
 
 Offline, lightweight, layered video editor for Android. Personal use. No accounts, no network, no AI.
 
-## Status
+## What it does
 
-Stage 1 of 4. Import, layered timeline, trim, split, move, undo, and live preview.
-Export, watermark, and social presets are Stage 2 and 3.
+- Import video and images (document picker, access kept across restarts). Add audio files.
+- Three picture layers plus one audio track. Trim, split, move, duplicate, drag between layers, undo.
+- Per clip: speed, volume, fade in and out, mute, detach audio, position, size, rotation, opacity,
+  keyframes, crop, 90 degree turns, flips, fit or fill or original size, blurred background,
+  8 filters, brightness, contrast, saturation, enter and exit animations.
+- Titles and emoji stickers. Freeze frame. Voiceover recording.
+- Canvas shapes for social: 9:16, 4:5, 1:1, 4:3, 16:9.
+- Watermark image in any corner with size and opacity.
+- Projects save automatically and reopen from a project list.
+- Export H.264 or HEVC with AAC audio, 720p to 4K, 24 to 60 fps, three quality levels.
+  Saved to Movies/LayerCut in the gallery.
 
-| Stage | Contents | State |
-|---|---|---|
-| 1 | Import video and images, 3 visual tracks plus 1 audio track, trim, split, move, undo, preview | Written, not yet built on a device |
-| 2 | Export 1080p H.264 with AAC, save to gallery via MediaStore, watermark overlay | Not started |
-| 3 | Social presets, speed, volume, fades, rotate, crop, fit/fill/blur background | Not started |
-| 4 | Text, stickers, filters, transitions, keyframes | Not started |
+## Not included on purpose
+
+Reverse, chroma key, masks, speed curves, beat sync, noise removal, auto captions, text to speech,
+music library, stock media, any AI feature.
 
 ## Build
 
-1. Open this folder in Android Studio (current stable). It creates `local.properties` and the Gradle wrapper.
-2. Run the core tests first: `./gradlew :core:test`
-3. Run the app on a physical device, API 26 or higher: `./gradlew :app:installDebug`
-
-If Android Studio flags a version, bump `gradle/libs.versions.toml`. Media3 is the one to watch, since the
-Transformer and CompositionPlayer APIs are marked unstable and change between releases.
+CI builds on every push. Download the `layercut-debug-apk` artifact from the latest green run
+on the Actions tab and install it. Locally: open in Android Studio and run `./gradlew :core:test :app:installDebug`.
 
 ## Layout
 
 | Path | Purpose |
 |---|---|
-| `core/` | Pure Kotlin timeline model and edit rules. No Android dependencies. Unit tested. |
-| `app/CompositionFactory.kt` | Turns the project into a Media3 Composition. One sequence per track. |
-| `app/PreviewController.kt` | Plays the Composition. Rebuilt after each settled edit. |
-| `app/EditorViewModel.kt` | Applies edits through `Timeline`, owns undo, imports media. |
-| `app/ui/` | Compose screen and timeline. |
+| `core/` | Pure Kotlin: timeline model, edit rules, geometry, layer placement, filters, project JSON and storage. Unit tested. |
+| `app/CompositionFactory.kt` | Builds one Media3 Composition per project. Used for preview and export. |
+| `app/LayerCompositor.kt` | Places each layer on the canvas. Layer order comes from `core/Layers.kt`. |
+| `app/ExportRunner.kt` | Renders with Transformer and saves to the gallery. |
+| `app/EditorViewModel.kt` | Applies edits, undo, autosave, import, export state. |
+| `app/ui/` | Compose screens: project list, editor, timeline, inspector, settings. |
 
-Preview and export will use the same Composition, so what you see is what renders.
+## Known limits and risks to verify on a device
 
-## Rules the timeline enforces
+The app compiles and the core tests pass in CI. Nothing here has run on a phone yet.
 
-- Visual tracks hold video and images. The audio track holds audio.
-- Clips on one track cannot overlap. Different tracks can.
-- Minimum clip length is 100 ms.
-- Video and audio trims stay inside the source. Images can be any length.
-- A rejected edit changes nothing.
-
-## Known risks to verify on a device
-
-These could not be checked in the workspace that produced this code. It had no Android SDK and
-no access to Maven repositories, so nothing in `app/` was compiled and no test was run.
-
-1. **Compile errors.** The app module has never been built. Expect small fixes.
-2. **Layer order.** `CompositionFactory.FIRST_SEQUENCE_IS_BOTTOM` is a guess. Put an image on Layer 2 over a
-   video on Layer 1. If the image is hidden, flip the flag.
-3. **Overlay sizing.** Overlays fill the whole frame by default. Small overlays and picture in picture need
-   per-layer sizing. That arrives in Stage 3.
-4. **Image layers with sound.** Image-only layers declare no audio. Video layers declare audio. Confirm that
-   mixed content previews without errors.
-5. **Preview rebuild.** The player is rebuilt after every settled edit. Watch for flicker on long timelines.
-6. **Picked file access.** Photo picker access lasts for the session. A project does not survive an app restart.
-   Saving projects is not built.
-
-## Not built yet
-
-Save and load projects, export, watermark, presets, speed, volume, fades, text, stickers, filters,
-transitions, keyframes, zoom of the timeline.
-
-## Privacy
-
-No INTERNET permission. No analytics. Logs are structured JSON and never contain file names or URIs.
+1. **Layer order and placement.** Layer 3 should draw over layer 2 over layer 1. If the order is reversed
+   or small overlays appear full screen, report it. The compositor is the place to fix.
+2. **Fades after seeking.** Audio fades count from clip start. After a seek in preview they can be off.
+   Export is linear and correct.
+3. **Speed with fades.** Order of speed and fade processing is untested.
+4. **Canvas background color** is always black.
+5. **Long exports** need the app open and the screen on. There is no background service.
+6. **Edits rebuild the preview** after a short pause. Long timelines may flicker.
+7. **Moved or deleted source files** break the clips that use them.
+8. **Image rotation** from EXIF is probed for sizing. Whether the pipeline rotates the pixels the same way is untested.
+9. **Android 8 and 9** ask for storage permission before export.
