@@ -23,6 +23,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -46,9 +50,10 @@ import com.combs.layercut.core.Project
 import com.combs.layercut.core.Track
 import com.combs.layercut.core.TrackKind
 import com.combs.layercut.core.formatTimecode
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
-private const val DP_PER_SECOND = 60f
+private const val BASE_DP_PER_SECOND = 60f
 private const val MS_PER_SECOND = 1000f
 private const val TRAILING_SPACE_MS = 5_000L
 private const val MIN_TIMELINE_MS = 10_000L
@@ -59,6 +64,9 @@ private val LABEL_WIDTH = 72.dp
 private val HANDLE_WIDTH = 24.dp
 private val PLAYHEAD_WIDTH = 2.dp
 
+/** Timeline scale in dp per second. Changes with zoom. */
+private val LocalDpPerSecond = compositionLocalOf { BASE_DP_PER_SECOND }
+
 /** Everything the timeline can ask the editor to do. Keeps the composable free of business logic. */
 data class TimelineActions(
     val onSelectClip: (String?) -> Unit,
@@ -68,6 +76,7 @@ data class TimelineActions(
     val onTrimStartTo: (clipId: String, newStartMs: Long) -> Unit,
     val onTrimEndTo: (clipId: String, newEndMs: Long) -> Unit,
     val onMoveTo: (clipId: String, newStartMs: Long) -> Unit,
+    val onMoveToTrack: (clipId: String, newStartMs: Long, trackId: String) -> Unit,
     val onNudgeTrimStart: (clipId: String, newStartMs: Long) -> Unit,
     val onNudgeTrimEnd: (clipId: String, newEndMs: Long) -> Unit,
     val onNudgeMove: (clipId: String, newStartMs: Long) -> Unit,
@@ -81,10 +90,27 @@ fun TimelineView(
     playheadMs: Long,
     actions: TimelineActions,
     modifier: Modifier = Modifier,
+    zoom: Float = 1f,
 ) {
+    val dps = BASE_DP_PER_SECOND * zoom
+    CompositionLocalProvider(LocalDpPerSecond provides dps) {
+        TimelineBody(project, selectedClipId, activeTrackId, playheadMs, actions, modifier)
+    }
+}
+
+@Composable
+private fun TimelineBody(
+    project: Project,
+    selectedClipId: String?,
+    activeTrackId: String,
+    playheadMs: Long,
+    actions: TimelineActions,
+    modifier: Modifier,
+) {
+    val dps = LocalDpPerSecond.current
     val scroll = rememberScrollState()
     val contentMs = maxOf(project.durationMs + TRAILING_SPACE_MS, MIN_TIMELINE_MS)
-    val contentWidth = msToDp(contentMs)
+    val contentWidth = msToDp(contentMs, dps)
     // Top layer first, so the stack reads like the picture. Audio sits at the bottom.
     val rows = project.tracks.withIndex().sortedByDescending { it.index }
 
@@ -97,12 +123,13 @@ fun TimelineView(
         Box(Modifier.horizontalScroll(scroll)) {
             Column(Modifier.width(contentWidth)) {
                 rows.forEach { (_, track) ->
-                    Lane(track, selectedClipId, actions, contentWidth)
+                    val peerIds = rows.filter { it.value.kind == track.kind }.map { it.value.id }
+                    Lane(track, selectedClipId, actions, contentWidth, peerIds)
                 }
             }
             Box(
                 Modifier
-                    .offset(x = msToDp(playheadMs))
+                    .offset(x = msToDp(playheadMs, dps))
                     .width(PLAYHEAD_WIDTH)
                     .height(LANE_HEIGHT * rows.size)
                     .background(MaterialTheme.colorScheme.tertiary),
@@ -146,29 +173,32 @@ private fun trackName(project: Project, track: Track): String =
     }
 
 @Composable
-private fun Lane(track: Track, selectedClipId: String?, actions: TimelineActions, width: Dp) {
+private fun Lane(track: Track, selectedClipId: String?, actions: TimelineActions, width: Dp, peerIds: List<String>) {
     val densityScale = LocalDensity.current.density
+    val dps = LocalDpPerSecond.current
     Box(
         Modifier
             .width(width)
             .height(LANE_HEIGHT)
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
-            .pointerInput(Unit) {
+            .pointerInput(dps) {
                 detectTapGestures { offset ->
                     actions.onSelectClip(null)
-                    actions.onSeek(pxToMs(offset.x, densityScale))
+                    actions.onSeek(pxToMs(offset.x, densityScale, dps))
                 }
             },
     ) {
         track.clips.forEach { clip ->
-            ClipBlock(clip, clip.id == selectedClipId, actions)
+            ClipBlock(clip, clip.id == selectedClipId, actions, peerIds, peerIds.indexOf(track.id))
         }
     }
 }
 
 @Composable
-private fun ClipBlock(clip: Clip, isSelected: Boolean, actions: TimelineActions) {
+private fun ClipBlock(clip: Clip, isSelected: Boolean, actions: TimelineActions, peerIds: List<String>, ownIndex: Int) {
     val densityScale = LocalDensity.current.density
+    val dps = LocalDpPerSecond.current
+    var dragDy by remember { mutableFloatStateOf(0f) }
     val latest by rememberUpdatedState(clip)
     val typeName = typeName(clip.type)
     val description = stringResource(
@@ -178,8 +208,8 @@ private fun ClipBlock(clip: Clip, isSelected: Boolean, actions: TimelineActions)
 
     Box(
         Modifier
-            .offset(x = msToDp(clip.timelineStartMs), y = (LANE_HEIGHT - CLIP_HEIGHT) / 2)
-            .width(msToDp(clip.durationMs))
+            .offset(x = msToDp(clip.timelineStartMs, dps), y = (LANE_HEIGHT - CLIP_HEIGHT) / 2 + (dragDy / densityScale).dp)
+            .width(msToDp(clip.durationMs, dps))
             .height(CLIP_HEIGHT)
             .semantics { contentDescription = description; selected = isSelected; customActions = nudgeActions },
     ) {
@@ -191,21 +221,32 @@ private fun ClipBlock(clip: Clip, isSelected: Boolean, actions: TimelineActions)
                 .fillMaxWidth()
                 .fillMaxHeight()
                 .clickable { actions.onSelectClip(clip.id) }
-                .pointerInput(clip.id) {
+                .pointerInput(clip.id, dps, ownIndex, peerIds) {
                     var originMs = 0L
                     var totalPx = 0f
+                    // Moving between layers is committed when the finger lifts, so the clip is not rebuilt mid-drag.
+                    val finishDrag = {
+                        val lanes = (dragDy / densityScale / LANE_HEIGHT.value).roundToInt()
+                        val target = (ownIndex + lanes).coerceIn(0, peerIds.lastIndex)
+                        if (target != ownIndex) actions.onMoveToTrack(clip.id, latest.timelineStartMs, peerIds[target])
+                        dragDy = 0f
+                    }
                     detectDragGestures(
                         onDragStart = {
                             actions.onSelectClip(clip.id)
                             actions.onGestureStart()
                             originMs = latest.timelineStartMs
                             totalPx = 0f
+                            dragDy = 0f
                         },
                         onDrag = { change, drag ->
                             change.consume()
                             totalPx += drag.x
-                            actions.onMoveTo(clip.id, originMs + pxToMs(totalPx, densityScale))
+                            dragDy += drag.y
+                            actions.onMoveTo(clip.id, originMs + pxToMs(totalPx, densityScale, dps))
                         },
+                        onDragEnd = { finishDrag() },
+                        onDragCancel = { dragDy = 0f },
                     )
                 },
         ) {
@@ -249,6 +290,7 @@ private fun BoxScope.TrimHandle(
     onEdgeTo: (Long) -> Unit,
 ) {
     val densityScale = LocalDensity.current.density
+    val dps = LocalDpPerSecond.current
     val description = stringResource(descriptionRes)
     Box(
         Modifier
@@ -257,7 +299,7 @@ private fun BoxScope.TrimHandle(
             .fillMaxHeight()
             .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f), RoundedCornerShape(4.dp))
             .semantics { contentDescription = description }
-            .pointerInput(Unit) {
+            .pointerInput(dps) {
                 var originMs = 0L
                 var totalPx = 0f
                 detectDragGestures(
@@ -269,7 +311,7 @@ private fun BoxScope.TrimHandle(
                     onDrag = { change, drag ->
                         change.consume()
                         totalPx += drag.x
-                        onEdgeTo(originMs + pxToMs(totalPx, densityScale))
+                        onEdgeTo(originMs + pxToMs(totalPx, densityScale, dps))
                     },
                 )
             },
@@ -313,7 +355,7 @@ private fun clipColor(type: ClipType): Color = when (type) {
     ClipType.TEXT -> Color(0xFFF28B82)
 }
 
-private fun msToDp(ms: Long): Dp = (ms / MS_PER_SECOND * DP_PER_SECOND).dp
+private fun msToDp(ms: Long, dpPerSecond: Float): Dp = (ms / MS_PER_SECOND * dpPerSecond).dp
 
-private fun pxToMs(px: Float, densityScale: Float): Long =
-    (px / densityScale / DP_PER_SECOND * MS_PER_SECOND).roundToLong()
+private fun pxToMs(px: Float, densityScale: Float, dpPerSecond: Float): Long =
+    (px / densityScale / dpPerSecond * MS_PER_SECOND).roundToLong()

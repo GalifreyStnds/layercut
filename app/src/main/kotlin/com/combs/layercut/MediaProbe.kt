@@ -17,6 +17,7 @@ data class MediaInfo(val durationMs: Long?, val widthPx: Int, val heightPx: Int)
 object MediaProbe {
     private const val PROBE_TIMEOUT_MS = 10_000L
     private const val ROTATION_QUARTER = 90
+    private const val PNG_QUALITY = 100
 
     /** Playable length of a video or audio file in milliseconds, or null if it cannot be read. */
     suspend fun durationMs(context: Context, uri: Uri): Long? = video(context, uri)?.durationMs
@@ -32,6 +33,33 @@ object MediaProbe {
         withTimeoutOrNull(PROBE_TIMEOUT_MS) {
             withContext(Dispatchers.IO) { readImage(context, uri) }
         }
+
+    /** Saves the video frame nearest [timeUs] as a PNG. Returns false when the frame cannot be read. */
+    suspend fun saveFrame(context: Context, uri: Uri, timeUs: Long, target: java.io.File): Boolean =
+        withTimeoutOrNull(PROBE_TIMEOUT_MS) {
+            withContext(Dispatchers.IO) { writeFrame(context, uri, timeUs, target) }
+        } ?: false
+
+    private fun writeFrame(context: Context, uri: Uri, timeUs: Long, target: java.io.File): Boolean {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, uri)
+            val frame = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST) ?: return false
+            try {
+                java.io.FileOutputStream(target).use { frame.compress(android.graphics.Bitmap.CompressFormat.PNG, PNG_QUALITY, it) }
+            } finally {
+                frame.recycle()
+            }
+        } catch (e: IOException) {
+            AppLog.warn("frame_save_failed", fields = arrayOf("error" to e.javaClass.simpleName))
+            false
+        } catch (e: RuntimeException) {
+            AppLog.warn("frame_save_failed", fields = arrayOf("error" to e.javaClass.simpleName))
+            false
+        } finally {
+            retriever.release()
+        }
+    }
 
     private fun readVideo(context: Context, uri: Uri): MediaInfo? {
         val retriever = MediaMetadataRetriever()

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
@@ -32,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,8 +46,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -54,7 +56,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.util.UnstableApi
 import com.combs.layercut.CompositionFactory
 import com.combs.layercut.EditorViewModel
-import com.combs.layercut.ExportState
 import com.combs.layercut.PreviewController
 import com.combs.layercut.R
 import com.combs.layercut.core.CanvasAspect
@@ -64,11 +65,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private const val PREVIEW_SHORT_SIDE = 540
-private val PREVIEW_MAX_HEIGHT = 280.dp
+private val PREVIEW_HEIGHT = 280.dp
 private const val REBUILD_DEBOUNCE_MS = 250L
 private const val PLAYHEAD_POLL_MS = 33L
 private val VISUAL_MIME_TYPES = arrayOf("video/*", "image/*")
+private val IMAGE_MIME_TYPES = arrayOf("image/*")
 private const val AUDIO_MIME = "audio/*"
+private const val ZOOM_STEP = 1.5f
+private const val MIN_ZOOM = 0.25f
+private const val MAX_ZOOM = 8f
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -79,6 +84,10 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
 
     var playheadMs by remember { mutableLongStateOf(0L) }
     var playing by remember { mutableStateOf(false) }
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var showText by remember { mutableStateOf(false) }
+    var showStickers by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
     val durationMs = state.project.durationMs
 
     val preview = remember { PreviewController(context, onError = viewModel::reportPreviewFailure) }
@@ -104,17 +113,6 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
 
     BackHandler(onBack = viewModel::closeProject)
 
-    val storagePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) viewModel.startExport()
-    }
-    val startExport: () -> Unit = {
-        val needsPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
-            PackageManager.PERMISSION_GRANTED
-        if (needsPermission) storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE) else viewModel.startExport()
-    }
-    ExportDialog(state.export, onCancel = viewModel::cancelExport, onDismiss = viewModel::dismissExport)
-
     // Save whenever the app leaves the screen so nothing is lost if Android ends the process.
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -135,9 +133,30 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
     val pickVisual = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) viewModel.importVisual(uris, playheadMs)
     }
-
     val pickAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.importAudio(uri, playheadMs)
+    }
+    val pickWatermark = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) viewModel.setWatermark(uri)
+    }
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) viewModel.toggleRecording(playheadMs) else viewModel.micPermissionDenied()
+    }
+    val storagePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) viewModel.startExport()
+    }
+
+    fun has(permission: String) = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    val startExport = {
+        val needsStorage = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && !has(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        if (needsStorage) storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE) else viewModel.startExport()
+    }
+    val toggleRecording = {
+        if (state.recording || has(Manifest.permission.RECORD_AUDIO)) {
+            viewModel.toggleRecording(playheadMs)
+        } else {
+            micPermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
     }
 
     val seek: (Long) -> Unit = { ms ->
@@ -153,10 +172,48 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         onTrimStartTo = viewModel::trimStartTo,
         onTrimEndTo = viewModel::trimEndTo,
         onMoveTo = viewModel::moveTo,
+        onMoveToTrack = viewModel::moveToTrack,
         onNudgeTrimStart = viewModel::nudgeTrimStart,
         onNudgeTrimEnd = viewModel::nudgeTrimEnd,
         onNudgeMove = viewModel::nudgeMove,
     )
+    val inspectorActions = InspectorActions(
+        onAdjust = viewModel::adjustSelected,
+        onSpeed = viewModel::setSpeedSelected,
+        onTransform = { viewModel.transformSelected(playheadMs, it) },
+        onAddKeyframe = { viewModel.addKeyframeSelected(playheadMs) },
+        onRemoveKeyframe = { viewModel.removeKeyframeSelected(playheadMs) },
+        onDetachAudio = viewModel::detachAudioSelected,
+    )
+    val selected = state.selectedClipId?.let { state.project.findClip(it)?.second }
+
+    ExportDialog(state.export, onCancel = viewModel::cancelExport, onDismiss = viewModel::dismissExport)
+    if (showText) {
+        AddTextDialog(
+            onAdd = {
+                viewModel.addText(it, playheadMs)
+                showText = false
+            },
+            onDismiss = { showText = false },
+        )
+    }
+    if (showStickers) {
+        StickerDialog(
+            onPick = {
+                viewModel.addSticker(it, playheadMs)
+                showStickers = false
+            },
+            onDismiss = { showStickers = false },
+        )
+    }
+    if (showSettings) {
+        SettingsSheet(
+            project = state.project,
+            onChange = viewModel::editProject,
+            onPickWatermark = { pickWatermark.launch(IMAGE_MIME_TYPES) },
+            onDismiss = { showSettings = false },
+        )
+    }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
@@ -166,7 +223,8 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
             Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 16.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             PreviewSurface(preview, state.project.canvas, isEmpty = durationMs == 0L)
@@ -182,14 +240,25 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                 onSeek = seek,
             )
 
-            Toolbar(
+            ProjectToolbar(
+                recording = state.recording,
                 onProjects = viewModel::closeProject,
-                onExport = startExport,
                 onAddMedia = { pickVisual.launch(VISUAL_MIME_TYPES) },
                 onAddAudio = { pickAudio.launch(arrayOf(AUDIO_MIME)) },
+                onAddText = { showText = true },
+                onAddSticker = { showStickers = true },
+                onRecord = toggleRecording,
+                onSettings = { showSettings = true },
+                onExport = startExport,
+            )
+            EditToolbar(
                 onSplit = { viewModel.splitSelected(playheadMs) },
+                onDuplicate = viewModel::duplicateSelected,
+                onFreeze = { viewModel.freezeSelected(playheadMs) },
                 onDelete = viewModel::deleteSelected,
                 onUndo = viewModel::undo,
+                onZoomOut = { zoom = (zoom / ZOOM_STEP).coerceAtLeast(MIN_ZOOM) },
+                onZoomIn = { zoom = (zoom * ZOOM_STEP).coerceAtMost(MAX_ZOOM) },
             )
 
             TimelineView(
@@ -198,7 +267,10 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                 activeTrackId = state.activeTrackId,
                 playheadMs = playheadMs,
                 actions = timelineActions,
+                zoom = zoom,
             )
+
+            if (selected != null) Inspector(selected, playheadMs, inspectorActions)
         }
     }
 }
@@ -210,7 +282,7 @@ private fun PreviewSurface(preview: PreviewController, canvas: CanvasAspect, isE
     Box(
         Modifier
             .fillMaxWidth()
-            .height(PREVIEW_MAX_HEIGHT)
+            .height(PREVIEW_HEIGHT)
             .background(Color.DarkGray),
         contentAlignment = Alignment.Center,
     ) {
@@ -261,25 +333,48 @@ private fun TransportBar(
 }
 
 @Composable
-private fun Toolbar(
+private fun ProjectToolbar(
+    recording: Boolean,
     onProjects: () -> Unit,
-    onExport: () -> Unit,
     onAddMedia: () -> Unit,
     onAddAudio: () -> Unit,
-    onSplit: () -> Unit,
-    onDelete: () -> Unit,
-    onUndo: () -> Unit,
+    onAddText: () -> Unit,
+    onAddSticker: () -> Unit,
+    onRecord: () -> Unit,
+    onSettings: () -> Unit,
+    onExport: () -> Unit,
 ) {
-    Row(
-        Modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilledTonalButton(onClick = onProjects) { Text(stringResource(R.string.projects)) }
-        Button(onClick = onExport) { Text(stringResource(R.string.export)) }
         FilledTonalButton(onClick = onAddMedia) { Text(stringResource(R.string.add_media)) }
         FilledTonalButton(onClick = onAddAudio) { Text(stringResource(R.string.add_audio)) }
+        FilledTonalButton(onClick = onAddText) { Text(stringResource(R.string.add_text)) }
+        FilledTonalButton(onClick = onAddSticker) { Text(stringResource(R.string.add_sticker)) }
+        FilledTonalButton(onClick = onRecord) {
+            Text(stringResource(if (recording) R.string.stop_recording else R.string.voiceover))
+        }
+        FilledTonalButton(onClick = onSettings) { Text(stringResource(R.string.settings)) }
+        Button(onClick = onExport) { Text(stringResource(R.string.export)) }
+    }
+}
+
+@Composable
+private fun EditToolbar(
+    onSplit: () -> Unit,
+    onDuplicate: () -> Unit,
+    onFreeze: () -> Unit,
+    onDelete: () -> Unit,
+    onUndo: () -> Unit,
+    onZoomOut: () -> Unit,
+    onZoomIn: () -> Unit,
+) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilledTonalButton(onClick = onSplit) { Text(stringResource(R.string.split)) }
+        FilledTonalButton(onClick = onDuplicate) { Text(stringResource(R.string.duplicate)) }
+        FilledTonalButton(onClick = onFreeze) { Text(stringResource(R.string.freeze)) }
         FilledTonalButton(onClick = onDelete) { Text(stringResource(R.string.delete_clip)) }
         FilledTonalButton(onClick = onUndo) { Text(stringResource(R.string.undo)) }
+        FilledTonalButton(onClick = onZoomOut) { Text(stringResource(R.string.zoom_out)) }
+        FilledTonalButton(onClick = onZoomIn) { Text(stringResource(R.string.zoom_in)) }
     }
 }

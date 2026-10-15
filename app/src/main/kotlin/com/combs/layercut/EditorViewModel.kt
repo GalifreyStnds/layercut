@@ -7,6 +7,12 @@ import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.combs.layercut.core.Clip
+import com.combs.layercut.core.ClipMath
+import com.combs.layercut.core.FitMode
+import com.combs.layercut.core.TextSpec
+import com.combs.layercut.core.Track
+import com.combs.layercut.core.Transform
+import com.combs.layercut.core.Watermark
 import com.combs.layercut.core.ClipType
 import com.combs.layercut.core.Project
 import com.combs.layercut.core.ProjectFormatException
@@ -47,6 +53,7 @@ sealed interface ExportState {
 data class EditorUiState(
     val project: Project = Project.empty(),
     val inEditor: Boolean = false,
+    val recording: Boolean = false,
     val export: ExportState = ExportState.Idle,
     val projects: List<ProjectSummary> = emptyList(),
     val selectedClipId: String? = null,
@@ -192,6 +199,164 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun dismissExport() = _state.update { it.copy(export = ExportState.Idle) }
+
+    // Clip editing from the inspector
+
+    private var lastAdjustAtMs = 0L
+
+    /** True when this change follows another within the coalescing window, so a slider drag undoes as one step. */
+    private fun coalescing(): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val joined = now - lastAdjustAtMs < ADJUST_COALESCE_MS
+        lastAdjustAtMs = now
+        return joined
+    }
+
+    fun adjustSelected(change: (Clip) -> Clip) {
+        val id = _state.value.selectedClipId ?: return
+        val joined = coalescing()
+        edit(pushUndo = !joined, silent = true) { Timeline.updateClip(it, id, change) }
+    }
+
+    fun setSpeedSelected(speed: Float) {
+        val id = requireSelection() ?: return
+        edit { Timeline.setSpeed(it, id, speed) }
+    }
+
+    fun transformSelected(playheadMs: Long, transform: Transform) {
+        val (_, clip) = selectedClip() ?: return
+        val local = (playheadMs - clip.timelineStartMs).coerceIn(0L, clip.durationMs)
+        val joined = coalescing()
+        edit(pushUndo = !joined, silent = true) { Timeline.applyTransformAt(it, clip.id, local, transform) }
+    }
+
+    fun addKeyframeSelected(playheadMs: Long) {
+        val (_, clip) = selectedClip() ?: return
+        val local = (playheadMs - clip.timelineStartMs).coerceIn(0L, clip.durationMs)
+        edit { Timeline.upsertKeyframe(it, clip.id, local, ClipMath.sample(clip, local)) }
+    }
+
+    fun removeKeyframeSelected(playheadMs: Long) {
+        val (_, clip) = selectedClip() ?: return
+        val local = playheadMs - clip.timelineStartMs
+        val nearest = clip.keyframes.minByOrNull { kotlin.math.abs(it.timeMs - local) } ?: return
+        edit { Timeline.removeKeyframe(it, clip.id, nearest.timeMs) }
+    }
+
+    fun duplicateSelected() {
+        val id = requireSelection() ?: return
+        edit { Timeline.duplicateClip(it, id) { newId() } }
+    }
+
+    fun detachAudioSelected() {
+        val id = requireSelection() ?: return
+        edit { Timeline.detachAudio(it, id) { newId() } }
+    }
+
+    fun freezeSelected(playheadMs: Long) {
+        val (_, clip) = selectedClip() ?: return
+        if (clip.type != ClipType.VIDEO) {
+            postMessage(R.string.msg_freeze_video_only)
+            return
+        }
+        viewModelScope.launch {
+            val local = playheadMs - clip.timelineStartMs
+            val sourceMs = clip.sourceInMs + Math.round(local * clip.speed.toDouble())
+            val file = File(mediaDir(), "freeze-${newId()}.png")
+            val saved = MediaProbe.saveFrame(getApplication(), Uri.parse(clip.uri), sourceMs * US_PER_MS, file)
+            if (!saved) {
+                postMessage(R.string.msg_freeze_failed)
+                return@launch
+            }
+            edit { Timeline.insertFreezeFrame(it, clip.id, playheadMs, FREEZE_MS, Uri.fromFile(file).toString()) { newId() } }
+        }
+    }
+
+    fun moveToTrack(clipId: String, startMs: Long, trackId: String) =
+        edit(pushUndo = false) { Timeline.moveClip(it, clipId, startMs, trackId) }
+
+    private fun selectedClip(): Pair<Track, Clip>? {
+        val id = requireSelection() ?: return null
+        return _state.value.project.findClip(id)
+    }
+
+    // Text, stickers, voiceover
+
+    fun addText(text: String, playheadMs: Long) = addTextClip(TextSpec(text), playheadMs)
+
+    fun addSticker(emoji: String, playheadMs: Long) = addTextClip(TextSpec(emoji, sizeFraction = STICKER_SIZE), playheadMs)
+
+    private fun addTextClip(spec: TextSpec, playheadMs: Long) {
+        val clip = Clip(newId(), "", ClipType.TEXT, 0, 0, TEXT_DURATION_MS, null, fit = FitMode.NATIVE, text = spec)
+        val active = _state.value.activeTrackId
+        val onOverlay = _state.value.project.tracks.any { it.id == active && it.kind == TrackKind.VISUAL } &&
+            active != EditorUiState.BASE_TRACK_ID
+        placeOn(if (onOverlay) active else TEXT_TRACK_ID, clip, playheadMs)
+        _state.update { it.copy(selectedClipId = clip.id) }
+    }
+
+    private var voiceFile: File? = null
+    private var voiceStartMs = 0L
+    private val voiceRecorder by lazy { VoiceRecorder(getApplication()) }
+
+    /** Starts recording at the playhead, or stops and adds the take to the audio track. */
+    fun toggleRecording(playheadMs: Long) {
+        if (!_state.value.recording) {
+            val file = File(mediaDir(), "voice-${newId()}.m4a")
+            if (voiceRecorder.start(file)) {
+                voiceFile = file
+                voiceStartMs = playheadMs
+                _state.update { it.copy(recording = true) }
+            } else {
+                postMessage(R.string.msg_record_failed)
+            }
+            return
+        }
+        _state.update { it.copy(recording = false) }
+        val file = voiceFile
+        val captured = voiceRecorder.stop()
+        viewModelScope.launch {
+            val length = if (captured && file != null) MediaProbe.durationMs(getApplication(), Uri.fromFile(file)) else null
+            if (file == null || length == null) {
+                postMessage(R.string.msg_record_failed)
+                return@launch
+            }
+            val clip = Clip(newId(), Uri.fromFile(file).toString(), ClipType.AUDIO, 0, 0, length, length)
+            val audioTrack = _state.value.project.tracks.first { it.kind == TrackKind.AUDIO }
+            placeOn(audioTrack.id, clip, voiceStartMs)
+        }
+    }
+
+    fun micPermissionDenied() = postMessage(R.string.msg_mic_needed)
+
+    // Project settings
+
+    /** Applies a project-level change such as canvas, export, or watermark settings. */
+    fun editProject(change: (Project) -> Project) {
+        val current = _state.value.project
+        try {
+            val next = change(current)
+            if (next != current) {
+                if (!coalescing()) pushUndo(current)
+                _state.update { it.copy(project = next) }
+            }
+        } catch (e: IllegalArgumentException) {
+            AppLog.warn("settings_rejected", fields = arrayOf("reason" to e.message))
+            postMessage(R.string.msg_edit_rejected)
+        }
+    }
+
+    fun setWatermark(uri: Uri) {
+        viewModelScope.launch {
+            keepAccess(uri)
+            val info = MediaProbe.image(getApplication(), uri)
+            if (info == null) {
+                postMessage(R.string.msg_import_failed)
+                return@launch
+            }
+            editProject { it.copy(watermark = Watermark(enabled = true, uri = uri.toString(), widthPx = info.widthPx, heightPx = info.heightPx)) }
+        }
+    }
 
     // Selection
 
@@ -378,5 +543,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         const val MAX_UNDO_STEPS = 50
         const val AUTOSAVE_DEBOUNCE_MS = 800L
         const val MAX_NAME_LENGTH = 80
+        const val ADJUST_COALESCE_MS = 700L
+        const val FREEZE_MS = 2_000L
+        const val TEXT_DURATION_MS = 3_000L
+        const val STICKER_SIZE = 0.15f
+        const val TEXT_TRACK_ID = "v2"
+        const val US_PER_MS = 1_000L
     }
 }
