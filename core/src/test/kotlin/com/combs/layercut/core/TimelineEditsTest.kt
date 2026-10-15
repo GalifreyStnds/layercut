@@ -208,9 +208,19 @@ class TimelineEditsTest {
         var p = Timeline.addClip(Project.empty(), "v0", video("a", length = 5_000))
         val detached = Timeline.detachAudio(p, "a", ids())
         assertFailsWith<TimelineException> { Timeline.detachAudio(detached, "a", ids()) }
-        p = Timeline.addClip(p, "a0", Clip("m", "content://m", ClipType.AUDIO, 0, 0, 9_000, 9_000))
+        for (track in listOf("a0", "a1", "a2")) {
+            p = Timeline.addClip(p, track, Clip("m$track", "content://m", ClipType.AUDIO, 0, 0, 9_000, 9_000))
+        }
         assertFailsWith<TimelineException> { Timeline.detachAudio(p, "a", ids()) }
         assertEquals(false, clip(p, "a").muted)
+    }
+
+    @Test
+    fun detachAudioUsesNextFreeAudioLayer() {
+        var p = Timeline.addClip(Project.empty(), "v0", video("a", length = 5_000))
+        p = Timeline.addClip(p, "a0", Clip("m", "content://m", ClipType.AUDIO, 0, 0, 9_000, 9_000))
+        val detached = Timeline.detachAudio(p, "a", ids())
+        assertEquals(1, clipsOn(detached, "a1").size)
     }
 
     @Test
