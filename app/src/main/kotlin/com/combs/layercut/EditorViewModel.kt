@@ -54,6 +54,7 @@ data class EditorUiState(
     val project: Project = Project.empty(),
     val inEditor: Boolean = false,
     val recording: Boolean = false,
+    val importing: Int = 0,
     val export: ExportState = ExportState.Idle,
     val projects: List<ProjectSummary> = emptyList(),
     val selectedClipId: String? = null,
@@ -348,13 +349,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setWatermark(uri: Uri) {
         viewModelScope.launch {
-            keepAccess(uri)
-            val info = MediaProbe.image(getApplication(), uri)
-            if (info == null) {
+            val mime = getApplication<Application>().contentResolver.getType(uri).orEmpty()
+            val local = copyIntoProject(uri, mime)
+            val info = local?.let { MediaProbe.image(getApplication(), it) }
+            if (local == null || info == null) {
                 postMessage(R.string.msg_import_failed)
                 return@launch
             }
-            editProject { it.copy(watermark = Watermark(enabled = true, uri = uri.toString(), widthPx = info.widthPx, heightPx = info.heightPx)) }
+            editProject { it.copy(watermark = Watermark(enabled = true, uri = local.toString(), widthPx = info.widthPx, heightPx = info.heightPx)) }
         }
     }
 
@@ -407,16 +409,20 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     // Import
 
-    /** Imports picked files. Overlay layers place at the playhead when free, else at the track end. */
+    /**
+     * Imports gallery picks. Each file is copied into the project so it survives restarts, gallery
+     * cleanups, and the photo picker's short-lived access. Overlay layers place at the playhead when free.
+     */
     fun importVisual(uris: List<Uri>, playheadMs: Long) {
         viewModelScope.launch {
             val requestId = newId()
             AppLog.info("import_started", requestId, "count" to uris.size, "kind" to "visual")
+            _state.update { it.copy(importing = it.importing + uris.size) }
             var failures = 0
             for (uri in uris) {
-                keepAccess(uri)
                 val clip = buildVisualClip(uri)
                 if (clip == null) failures++ else placeOnActiveTrack(clip, playheadMs)
+                _state.update { it.copy(importing = (it.importing - 1).coerceAtLeast(0)) }
             }
             if (failures > 0) postMessage(R.string.msg_import_failed)
             AppLog.info("import_finished", requestId, "failed" to failures)
@@ -455,26 +461,40 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private suspend fun buildVisualClip(uri: Uri): Clip? {
+    private suspend fun buildVisualClip(picked: Uri): Clip? {
         val context = getApplication<Application>()
-        val mime = context.contentResolver.getType(uri).orEmpty()
-        return when {
-            mime.startsWith("video/") -> {
-                val info = MediaProbe.video(context, uri) ?: return null
-                val length = info.durationMs ?: return null
-                Clip(
-                    newId(), uri.toString(), ClipType.VIDEO, 0, 0, length, length,
-                    widthPx = info.widthPx, heightPx = info.heightPx,
-                )
-            }
-            mime.startsWith("image/") -> {
-                val info = MediaProbe.image(context, uri) ?: return null
-                Clip(
-                    newId(), uri.toString(), ClipType.IMAGE, 0, 0, DEFAULT_IMAGE_DURATION_MS, null,
-                    widthPx = info.widthPx, heightPx = info.heightPx,
-                )
-            }
-            else -> null
+        val mime = context.contentResolver.getType(picked).orEmpty()
+        val isVideo = mime.startsWith("video/")
+        if (!isVideo && !mime.startsWith("image/")) return null
+        val local = copyIntoProject(picked, mime) ?: return null
+        return if (isVideo) {
+            val info = MediaProbe.video(context, local) ?: return null
+            val length = info.durationMs ?: return null
+            Clip(
+                newId(), local.toString(), ClipType.VIDEO, 0, 0, length, length,
+                widthPx = info.widthPx, heightPx = info.heightPx,
+            )
+        } else {
+            val info = MediaProbe.image(context, local) ?: return null
+            Clip(
+                newId(), local.toString(), ClipType.IMAGE, 0, 0, DEFAULT_IMAGE_DURATION_MS, null,
+                widthPx = info.widthPx, heightPx = info.heightPx,
+            )
+        }
+    }
+
+    /** Copies a picked file into the project's media folder. Returns null if it cannot be read or stored. */
+    private suspend fun copyIntoProject(source: Uri, mime: String): Uri? = withContext(Dispatchers.IO) {
+        val extension = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "bin"
+        val target = File(mediaDir(), "import-${newId()}.$extension")
+        try {
+            val input = getApplication<Application>().contentResolver.openInputStream(source) ?: return@withContext null
+            input.use { stream -> target.outputStream().use { stream.copyTo(it) } }
+            Uri.fromFile(target)
+        } catch (e: IOException) {
+            AppLog.error("import_copy_failed", e)
+            target.delete()
+            null
         }
     }
 

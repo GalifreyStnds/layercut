@@ -6,6 +6,7 @@ import android.os.Build
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -68,8 +69,6 @@ private const val PREVIEW_SHORT_SIDE = 540
 private val PREVIEW_HEIGHT = 280.dp
 private const val REBUILD_DEBOUNCE_MS = 250L
 private const val PLAYHEAD_POLL_MS = 33L
-private val VISUAL_MIME_TYPES = arrayOf("video/*", "image/*")
-private val IMAGE_MIME_TYPES = arrayOf("image/*")
 private const val AUDIO_MIME = "audio/*"
 private const val ZOOM_STEP = 1.5f
 private const val MIN_ZOOM = 0.25f
@@ -130,13 +129,13 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         }
     }
 
-    val pickVisual = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+    val pickVisual = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
         if (uris.isNotEmpty()) viewModel.importVisual(uris, playheadMs)
     }
     val pickAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.importAudio(uri, playheadMs)
     }
-    val pickWatermark = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val pickWatermark = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) viewModel.setWatermark(uri)
     }
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -210,7 +209,9 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         SettingsSheet(
             project = state.project,
             onChange = viewModel::editProject,
-            onPickWatermark = { pickWatermark.launch(IMAGE_MIME_TYPES) },
+            onPickWatermark = {
+                pickWatermark.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
             onDismiss = { showSettings = false },
         )
     }
@@ -227,6 +228,10 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (state.importing > 0) {
+                androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(stringResource(R.string.importing, state.importing))
+            }
             PreviewSurface(preview, state.project.canvas, isEmpty = durationMs == 0L)
 
             TransportBar(
@@ -243,7 +248,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
             ProjectToolbar(
                 recording = state.recording,
                 onProjects = viewModel::closeProject,
-                onAddMedia = { pickVisual.launch(VISUAL_MIME_TYPES) },
+                onAddMedia = { pickVisual.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
                 onAddAudio = { pickAudio.launch(arrayOf(AUDIO_MIME)) },
                 onAddText = { showText = true },
                 onAddSticker = { showStickers = true },
