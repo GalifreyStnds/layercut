@@ -14,7 +14,9 @@ import com.combs.layercut.core.Track
 import com.combs.layercut.core.Transform
 import com.combs.layercut.core.Watermark
 import com.combs.layercut.core.ClipType
+import com.combs.layercut.core.Gap
 import com.combs.layercut.core.Project
+import com.combs.layercut.core.Ripple
 import com.combs.layercut.core.ProjectFormatException
 import com.combs.layercut.core.ProjectStore
 import com.combs.layercut.core.ProjectSummary
@@ -64,6 +66,10 @@ data class EditorUiState(
     val projects: List<ProjectSummary> = emptyList(),
     val selectedClipId: String? = null,
     val activeTrackId: String = BASE_TRACK_ID,
+    /** An empty stretch the user tapped. Mutually exclusive with [selectedClipId]. */
+    val selectedGap: Gap? = null,
+    /** Whether dragging clips and edges snaps to nearby edit points. */
+    val snapEnabled: Boolean = true,
     @StringRes val message: Int? = null,
 ) {
     companion object {
@@ -368,7 +374,53 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     // Selection
 
-    fun selectClip(clipId: String?) = _state.update { it.copy(selectedClipId = clipId) }
+    fun selectClip(clipId: String?) = _state.update { it.copy(selectedClipId = clipId, selectedGap = null) }
+
+    fun selectGap(gap: Gap) = _state.update {
+        it.copy(selectedClipId = null, selectedGap = gap, activeTrackId = gap.trackId)
+    }
+
+    fun toggleSnap() = _state.update { it.copy(snapEnabled = !it.snapEnabled) }
+
+    /** Premiere-style: removes the selected gap and pulls everything after it left. */
+    fun deleteSelectedGap() {
+        val gap = _state.value.selectedGap ?: return
+        if (edit { Ripple.deleteGap(it, gap.trackId, gap.startMs) }) _state.update { it.copy(selectedGap = null) }
+    }
+
+    /** Packs the active track so no gaps remain. */
+    fun closeGapsOnActiveTrack() {
+        val trackId = _state.value.activeTrackId
+        if (edit { Ripple.closeAllGaps(it, trackId) }) _state.update { it.copy(selectedGap = null) }
+    }
+
+    /** Deletes the selected clip and closes the hole it leaves. */
+    fun rippleDeleteSelected() {
+        val id = requireSelection() ?: return
+        if (edit { Ripple.rippleDelete(it, id) }) _state.update { it.copy(selectedClipId = null) }
+    }
+
+    fun trimStartToPlayhead(playheadMs: Long) {
+        val id = requireSelection() ?: return
+        edit { Ripple.trimStartToPlayhead(it, id, playheadMs) }
+    }
+
+    fun trimEndToPlayhead(playheadMs: Long) {
+        val id = requireSelection() ?: return
+        edit { Ripple.trimEndToPlayhead(it, id, playheadMs) }
+    }
+
+    /** Snap point near [valueMs] for a dragged edge, or null when snapping is off or nothing is close. */
+    fun snapEdge(clipId: String, valueMs: Long, playheadMs: Long, thresholdMs: Long): Long? {
+        if (!_state.value.snapEnabled) return null
+        return Ripple.snap(valueMs, Ripple.snapPoints(_state.value.project, playheadMs, clipId), thresholdMs)
+    }
+
+    /** Snapped start and the point it snapped to for a dragged clip, or null. */
+    fun snapSpan(clipId: String, startMs: Long, durationMs: Long, playheadMs: Long, thresholdMs: Long): Pair<Long, Long>? {
+        if (!_state.value.snapEnabled) return null
+        return Ripple.snapSpan(startMs, durationMs, Ripple.snapPoints(_state.value.project, playheadMs, clipId), thresholdMs)
+    }
 
     fun setActiveTrack(trackId: String) = _state.update { it.copy(activeTrackId = trackId) }
 
@@ -409,7 +461,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val previous = undoStack.removeLastOrNull() ?: return
         _state.update { current ->
             val selectionSurvives = current.selectedClipId?.let { previous.findClip(it) != null } == true
-            current.copy(project = previous, selectedClipId = current.selectedClipId.takeIf { selectionSurvives })
+            current.copy(project = previous, selectedGap = null, selectedClipId = current.selectedClipId.takeIf { selectionSurvives })
         }
     }
 

@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -34,9 +35,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -48,7 +51,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
@@ -65,6 +70,8 @@ import androidx.compose.ui.unit.sp
 import com.combs.layercut.R
 import com.combs.layercut.core.Clip
 import com.combs.layercut.core.ClipType
+import com.combs.layercut.core.Gap
+import com.combs.layercut.core.Ripple
 import com.combs.layercut.core.Project
 import com.combs.layercut.core.Track
 import com.combs.layercut.core.TrackKind
@@ -92,6 +99,13 @@ private val ADD_BUTTON_SIZE = 40.dp
 /** Timeline scale in dp per second. Changes with zoom. */
 private val LocalDpPerSecond = compositionLocalOf { BASE_DP_PER_SECOND }
 
+/** Time of the snap point a drag is locked to, or null. Drawn as a guide line across the lanes. */
+private val LocalSnapGuide = compositionLocalOf<MutableState<Long?>> { mutableStateOf(null) }
+
+/** How close, in dp, an edge must be to an edit point before it snaps. */
+private const val SNAP_THRESHOLD_DP = 10f
+private val GUIDE_WIDTH = 2.dp
+
 /** Everything the timeline can ask the editor to do. Keeps the composable free of business logic. */
 data class TimelineActions(
     val onSelectClip: (String?) -> Unit,
@@ -106,6 +120,11 @@ data class TimelineActions(
     val onNudgeTrimEnd: (clipId: String, newEndMs: Long) -> Unit,
     val onNudgeMove: (clipId: String, newStartMs: Long) -> Unit,
     val onAdd: () -> Unit,
+    val onSelectGap: (Gap) -> Unit,
+    /** Snap point near a dragged edge, or null. */
+    val snapEdge: (clipId: String, edgeMs: Long, thresholdMs: Long) -> Long?,
+    /** Snapped start and the point it locked to for a dragged clip, or null. */
+    val snapSpan: (clipId: String, startMs: Long, durationMs: Long, thresholdMs: Long) -> Pair<Long, Long>?,
 )
 
 /**
@@ -116,6 +135,7 @@ data class TimelineActions(
 fun TimelineView(
     project: Project,
     selectedClipId: String?,
+    selectedGap: Gap?,
     activeTrackId: String,
     playheadMs: Long,
     actions: TimelineActions,
@@ -123,8 +143,13 @@ fun TimelineView(
     zoom: Float = 1f,
 ) {
     val dps = BASE_DP_PER_SECOND * zoom
-    CompositionLocalProvider(LocalDpPerSecond provides dps) {
-        TimelineBody(project, selectedClipId, activeTrackId, playheadMs, actions, modifier)
+    val guide = remember { mutableStateOf<Long?>(null) }
+    val haptics = LocalHapticFeedback.current
+    LaunchedEffect(guide) {
+        snapshotFlow { guide.value }.collect { if (it != null) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+    }
+    CompositionLocalProvider(LocalDpPerSecond provides dps, LocalSnapGuide provides guide) {
+        TimelineBody(project, selectedClipId, selectedGap, activeTrackId, playheadMs, actions, modifier)
     }
 }
 
@@ -132,6 +157,7 @@ fun TimelineView(
 private fun TimelineBody(
     project: Project,
     selectedClipId: String?,
+    selectedGap: Gap?,
     activeTrackId: String,
     playheadMs: Long,
     actions: TimelineActions,
@@ -170,11 +196,15 @@ private fun TimelineBody(
             Spacer(Modifier.width(sidePadding))
             Column(Modifier.width(contentWidth).fillMaxHeight()) {
                 Ruler(project.durationMs, contentWidth)
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                    val peers = { kind: TrackKind -> rows.filter { it.kind == kind }.map { it.id } }
-                    rows.forEach { track ->
-                        Lane(project, track, track.id == activeTrackId, selectedClipId, actions, contentWidth, peers(track.kind))
+                Box(Modifier.weight(1f)) {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                        val peers = { kind: TrackKind -> rows.filter { it.kind == kind }.map { it.id } }
+                        rows.forEach { track ->
+                            val gap = selectedGap?.takeIf { it.trackId == track.id }
+                            Lane(project, track, track.id == activeTrackId, selectedClipId, gap, actions, contentWidth, peers(track.kind))
+                        }
                     }
+                    SnapGuideLine()
                 }
             }
             Spacer(Modifier.width(sidePadding))
@@ -241,10 +271,14 @@ private fun Lane(
     track: Track,
     isActive: Boolean,
     selectedClipId: String?,
+    selectedGap: Gap?,
     actions: TimelineActions,
     width: Dp,
     peerIds: List<String>,
 ) {
+    val density = LocalDensity.current.density
+    val dps = LocalDpPerSecond.current
+    val latestTrack by rememberUpdatedState(track)
     val name = trackName(project, track)
     val description = if (isActive) stringResource(R.string.active_track_selected, name) else stringResource(R.string.active_track_select, name)
     Box(
@@ -253,17 +287,54 @@ private fun Lane(
             .height(LANE_HEIGHT)
             .background(if (isActive) Palette.LaneActive else Palette.Lane)
             .semantics { contentDescription = description; selected = isActive }
-            .pointerInput(track.id) {
-                detectTapGestures {
-                    actions.onSelectClip(null)
-                    actions.onSelectTrack(track.id)
+            .pointerInput(track.id, dps) {
+                detectTapGestures { offset ->
+                    val gap = Ripple.gapAt(latestTrack, pxToMs(offset.x, density, dps))
+                    if (gap != null) {
+                        actions.onSelectGap(gap)
+                    } else {
+                        actions.onSelectClip(null)
+                        actions.onSelectTrack(latestTrack.id)
+                    }
                 }
             },
     ) {
+        if (selectedGap != null) GapBlock(selectedGap)
         track.clips.forEach { clip ->
             ClipBlock(clip, clip.id == selectedClipId, actions, peerIds, peerIds.indexOf(track.id))
         }
     }
+}
+
+/** Highlights the selected gap so it reads as a thing that can be deleted. */
+@Composable
+private fun GapBlock(gap: Gap) {
+    val dps = LocalDpPerSecond.current
+    val description = stringResource(R.string.gap_label, formatTimecode(gap.lengthMs))
+    Box(
+        Modifier
+            .offset(x = msToDp(gap.startMs, dps), y = (LANE_HEIGHT - CLIP_HEIGHT) / 2)
+            .width(msToDp(gap.lengthMs, dps))
+            .height(CLIP_HEIGHT)
+            .clip(RoundedCornerShape(8.dp))
+            .background(Palette.Accent.copy(alpha = 0.18f))
+            .border(2.dp, Palette.Accent, RoundedCornerShape(8.dp))
+            .semantics { contentDescription = description; selected = true },
+    )
+}
+
+/** Vertical line at the snap point a drag is locked to. Shape and position carry the meaning, not colour alone. */
+@Composable
+private fun BoxScope.SnapGuideLine() {
+    val dps = LocalDpPerSecond.current
+    val atMs = LocalSnapGuide.current.value ?: return
+    Box(
+        Modifier
+            .offset(x = msToDp(atMs, dps) - GUIDE_WIDTH / 2)
+            .width(GUIDE_WIDTH)
+            .fillMaxHeight()
+            .background(Palette.Accent),
+    )
 }
 
 @Composable
@@ -286,6 +357,8 @@ private fun ClipBlock(clip: Clip, isSelected: Boolean, actions: TimelineActions,
     )
     val nudgeActions = nudgeActions(clip, actions)
     val width = msToDp(clip.durationMs, dps)
+    val guide = LocalSnapGuide.current
+    val thresholdMs = snapThresholdMs(dps)
 
     Box(
         Modifier
@@ -310,6 +383,7 @@ private fun ClipBlock(clip: Clip, isSelected: Boolean, actions: TimelineActions,
                         val target = (ownIndex + lanes).coerceIn(0, peerIds.lastIndex)
                         if (target != ownIndex) actions.onMoveToTrack(clip.id, latest.timelineStartMs, peerIds[target])
                         dragDy = 0f
+                        guide.value = null
                     }
                     detectDragGestures(
                         onDragStart = {
@@ -323,10 +397,13 @@ private fun ClipBlock(clip: Clip, isSelected: Boolean, actions: TimelineActions,
                             change.consume()
                             totalPx += drag.x
                             dragDy += drag.y
-                            actions.onMoveTo(clip.id, originMs + pxToMs(totalPx, densityScale, dps))
+                            val desired = originMs + pxToMs(totalPx, densityScale, dps)
+                            val snapped = actions.snapSpan(clip.id, desired, latest.durationMs, thresholdMs)
+                            guide.value = snapped?.second
+                            actions.onMoveTo(clip.id, snapped?.first ?: desired)
                         },
                         onDragEnd = { finishDrag() },
-                        onDragCancel = { dragDy = 0f },
+                        onDragCancel = { dragDy = 0f; guide.value = null },
                     )
                 },
         ) {
@@ -339,6 +416,7 @@ private fun ClipBlock(clip: Clip, isSelected: Boolean, actions: TimelineActions,
                 edgeMs = { latest.timelineStartMs },
                 onGestureStart = actions.onGestureStart,
                 onEdgeTo = { actions.onTrimStartTo(clip.id, it) },
+                snapEdge = { actions.snapEdge(clip.id, it, thresholdMs) },
             )
             TrimHandle(
                 alignment = Alignment.CenterEnd,
@@ -346,6 +424,7 @@ private fun ClipBlock(clip: Clip, isSelected: Boolean, actions: TimelineActions,
                 edgeMs = { latest.timelineEndMs },
                 onGestureStart = actions.onGestureStart,
                 onEdgeTo = { actions.onTrimEndTo(clip.id, it) },
+                snapEdge = { actions.snapEdge(clip.id, it, thresholdMs) },
             )
         }
     }
@@ -421,9 +500,12 @@ private fun BoxScope.TrimHandle(
     edgeMs: () -> Long,
     onGestureStart: () -> Unit,
     onEdgeTo: (Long) -> Unit,
+    snapEdge: (Long) -> Long?,
 ) {
     val densityScale = LocalDensity.current.density
     val dps = LocalDpPerSecond.current
+    val guide = LocalSnapGuide.current
+    val latestSnap by rememberUpdatedState(snapEdge)
     val description = stringResource(descriptionRes)
     Box(
         Modifier
@@ -445,8 +527,13 @@ private fun BoxScope.TrimHandle(
                     onDrag = { change, drag ->
                         change.consume()
                         totalPx += drag.x
-                        onEdgeTo(originMs + pxToMs(totalPx, densityScale, dps))
+                        val desired = originMs + pxToMs(totalPx, densityScale, dps)
+                        val snapped = latestSnap(desired)
+                        guide.value = snapped
+                        onEdgeTo(snapped ?: desired)
                     },
+                    onDragEnd = { guide.value = null },
+                    onDragCancel = { guide.value = null },
                 )
             },
         contentAlignment = Alignment.Center,
@@ -454,6 +541,8 @@ private fun BoxScope.TrimHandle(
         Box(Modifier.width(2.dp).height(16.dp).background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(1.dp)))
     }
 }
+
+private fun snapThresholdMs(dps: Float): Long = (SNAP_THRESHOLD_DP / dps * MS_PER_SECOND).roundToLong()
 
 /** Screen-reader alternatives to dragging. Each moves an edge or the whole clip by half a second. */
 @Composable

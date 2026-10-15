@@ -193,4 +193,13 @@
     <string name="crash_dismiss">Dismiss</string>
     <string name="proxy_optimizing">Optimizing preview for smoother playback (%1$d left)</string>
     <string name="preview_updating">Updating preview…</string>
+    <string name="gap_label">Gap, %1$s. Selected.</string>
+    <string name="gap_description">Empty space, %1$s. Tap to select.</string>
+    <string name="delete_gap">Delete gap</string>
+    <string name="ripple_delete">Ripple delete</string>
+    <string name="trim_start_playhead">Trim start</string>
+    <string name="trim_end_playhead">Trim end</string>
+    <string name="close_gaps">Close gaps</string>
+    <string name="snap_on">Snapping on. Tap to turn off.</string>
+    <string name="snap_off">Snapping off. Tap to turn on.</string>
 </resources>

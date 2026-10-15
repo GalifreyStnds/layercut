@@ -74,6 +74,12 @@ object EditorIcons {
                 "2,-2L21,7c0,-1.1 -0.9,-2 -2,-2zM19,21L8,21L8,7h11v14z",
         )
     }
+    val Magnet by lazy {
+        icon("Magnet", "M3,11v3c0,4.97 4.03,9 9,9s9,-4.03 9,-9v-3h-5v3c0,2.21 -1.79,4 -4,4s-4,-1.79 -4,-4v-3H3zM3,3h5v6H3zM16,3h5v6h-5z")
+    }
+    val TrimStart by lazy { icon("TrimStart", "M4,4h2v16H4zM8,12l10,-7v14z") }
+    val TrimEnd by lazy { icon("TrimEnd", "M18,4h2v16h-2zM16,12L6,5v14z") }
+    val CloseGaps by lazy { icon("CloseGaps", "M3,5h3v14H3zM18,5h3v14h-3zM8,12l3,-3v6zM16,12l-3,-3v6z") }
     val Delete by lazy { icon("Delete", "M6,19c0,1.1 0.9,2 2,2h8c1.1,0 2,-0.9 2,-2V7H6v12zM19,4h-3.5l-1,-1h-5l-1,1H5v2h14V4z") }
     val Speed by lazy {
         icon(

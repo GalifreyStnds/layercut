@@ -78,6 +78,7 @@ import com.combs.layercut.R
 import com.combs.layercut.core.CanvasAspect
 import com.combs.layercut.core.Clip
 import com.combs.layercut.core.ClipType
+import com.combs.layercut.core.Ripple
 import com.combs.layercut.core.Layers
 import com.combs.layercut.core.Project
 import com.combs.layercut.core.previewKey
@@ -244,6 +245,11 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         onNudgeTrimEnd = viewModel::nudgeTrimEnd,
         onNudgeMove = viewModel::nudgeMove,
         onAdd = { pickVisual.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+        onSelectGap = viewModel::selectGap,
+        snapEdge = { clipId, edgeMs, thresholdMs -> viewModel.snapEdge(clipId, edgeMs, playheadMs, thresholdMs) },
+        snapSpan = { clipId, startMs, durationMs, thresholdMs ->
+            viewModel.snapSpan(clipId, startMs, durationMs, playheadMs, thresholdMs)
+        },
     )
     val inspectorActions = InspectorActions(
         onAdjust = viewModel::adjustSelected,
@@ -340,6 +346,8 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                     if (playing) preview.pause() else preview.play()
                     playing = !playing
                 },
+                snapEnabled = state.snapEnabled,
+                onToggleSnap = viewModel::toggleSnap,
                 onUndo = viewModel::undo,
                 onZoomOut = { zoom = (zoom / ZOOM_STEP).coerceAtLeast(MIN_ZOOM) },
                 onZoomIn = { zoom = (zoom * ZOOM_STEP).coerceAtMost(MAX_ZOOM) },
@@ -347,6 +355,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
             TimelineView(
                 project = state.project,
                 selectedClipId = state.selectedClipId,
+                selectedGap = state.selectedGap,
                 activeTrackId = state.activeTrackId,
                 playheadMs = playheadMs,
                 actions = timelineActions,
@@ -358,9 +367,17 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
             } else {
                 ToolStrip(
                     selected = selected,
+                    gapSelected = state.selectedGap != null,
+                    activeTrackHasGaps = state.project.tracks.firstOrNull { it.id == state.activeTrackId }
+                        ?.let { Ripple.gaps(it).isNotEmpty() } == true,
                     recording = state.recording,
                     onOpenTool = { openTool = it },
                     onBack = { viewModel.selectClip(null) },
+                    onDeleteGap = viewModel::deleteSelectedGap,
+                    onCloseGaps = viewModel::closeGapsOnActiveTrack,
+                    onRippleDelete = viewModel::rippleDeleteSelected,
+                    onTrimStartToPlayhead = { viewModel.trimStartToPlayhead(playheadMs) },
+                    onTrimEndToPlayhead = { viewModel.trimEndToPlayhead(playheadMs) },
                     onAddMedia = addMedia,
                     onAddAudio = { pickAudio.launch(arrayOf(AUDIO_MIME)) },
                     onAddText = { showText = true },
@@ -452,6 +469,8 @@ private fun TransportBar(
     playing: Boolean,
     playheadMs: Long,
     durationMs: Long,
+    snapEnabled: Boolean,
+    onToggleSnap: () -> Unit,
     onTogglePlay: () -> Unit,
     onUndo: () -> Unit,
     onZoomOut: () -> Unit,
@@ -483,6 +502,13 @@ private fun TransportBar(
             }
         }
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onToggleSnap) {
+                Icon(
+                    EditorIcons.Magnet,
+                    contentDescription = stringResource(if (snapEnabled) R.string.snap_on else R.string.snap_off),
+                    tint = if (snapEnabled) Palette.Accent else Palette.TextSecondary,
+                )
+            }
             IconButton(onClick = onZoomOut) { Icon(EditorIcons.Remove, contentDescription = stringResource(R.string.zoom_out)) }
             IconButton(onClick = onZoomIn) { Icon(EditorIcons.Add, contentDescription = stringResource(R.string.zoom_in)) }
             IconButton(onClick = onUndo) { Icon(EditorIcons.Undo, contentDescription = stringResource(R.string.undo)) }
@@ -494,9 +520,16 @@ private fun TransportBar(
 @Composable
 private fun ToolStrip(
     selected: Clip?,
+    gapSelected: Boolean,
+    activeTrackHasGaps: Boolean,
     recording: Boolean,
     onOpenTool: (InspectorTab) -> Unit,
     onBack: () -> Unit,
+    onDeleteGap: () -> Unit,
+    onCloseGaps: () -> Unit,
+    onRippleDelete: () -> Unit,
+    onTrimStartToPlayhead: () -> Unit,
+    onTrimEndToPlayhead: () -> Unit,
     onAddMedia: () -> Unit,
     onAddAudio: () -> Unit,
     onAddText: () -> Unit,
@@ -514,7 +547,11 @@ private fun ToolStrip(
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 4.dp, vertical = 6.dp),
     ) {
-        if (selected == null) {
+        if (selected == null && gapSelected) {
+            ToolButton(EditorIcons.Back, R.string.tool_back, onBack)
+            ToolButton(EditorIcons.Delete, R.string.delete_gap, onDeleteGap, tint = Palette.Danger)
+        } else if (selected == null) {
+            if (activeTrackHasGaps) ToolButton(EditorIcons.CloseGaps, R.string.close_gaps, onCloseGaps)
             ToolButton(EditorIcons.Media, R.string.add_media, onAddMedia)
             ToolButton(EditorIcons.Audio, R.string.add_audio, onAddAudio)
             ToolButton(EditorIcons.Text, R.string.add_text, onAddText)
@@ -528,10 +565,13 @@ private fun ToolStrip(
         } else {
             ToolButton(EditorIcons.Back, R.string.tool_back, onBack)
             ToolButton(EditorIcons.Split, R.string.split, onSplit)
+            ToolButton(EditorIcons.TrimStart, R.string.trim_start_playhead, onTrimStartToPlayhead)
+            ToolButton(EditorIcons.TrimEnd, R.string.trim_end_playhead, onTrimEndToPlayhead)
             tabsFor(selected).forEach { tab -> ToolButton(tab.icon, tab.toolLabel, { onOpenTool(tab) }) }
             ToolButton(EditorIcons.Copy, R.string.duplicate, onDuplicate)
             if (selected.type == ClipType.VIDEO) ToolButton(EditorIcons.Freeze, R.string.freeze, onFreeze)
             ToolButton(EditorIcons.Delete, R.string.delete_clip, onDelete, tint = Palette.Danger)
+            ToolButton(EditorIcons.CloseGaps, R.string.ripple_delete, onRippleDelete, tint = Palette.Danger)
         }
     }
 }
