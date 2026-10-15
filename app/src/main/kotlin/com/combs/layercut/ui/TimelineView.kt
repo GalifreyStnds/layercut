@@ -1,39 +1,53 @@
 package com.combs.layercut.ui
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
-import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -41,8 +55,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.combs.layercut.R
 import com.combs.layercut.core.Clip
 import com.combs.layercut.core.ClipType
@@ -50,19 +69,25 @@ import com.combs.layercut.core.Project
 import com.combs.layercut.core.Track
 import com.combs.layercut.core.TrackKind
 import com.combs.layercut.core.formatTimecode
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 private const val BASE_DP_PER_SECOND = 60f
 private const val MS_PER_SECOND = 1000f
-private const val TRAILING_SPACE_MS = 5_000L
-private const val MIN_TIMELINE_MS = 10_000L
 private const val NUDGE_MS = 500L
-private val LANE_HEIGHT = 56.dp
-private val CLIP_HEIGHT = 48.dp
-private val LABEL_WIDTH = 72.dp
-private val HANDLE_WIDTH = 24.dp
+private const val MAX_THUMBNAIL_TILES = 60
+private const val THUMBNAIL_PX = 160
+private const val THUMBNAIL_TIME_STEP_MS = 500L
+private const val MIN_TICK_SPACING_DP = 64f
+private const val NO_SCROLL = -1
+private val TICK_STEPS_SECONDS = listOf(1, 2, 5, 10, 15, 30, 60, 120, 300, 600)
+private val LANE_HEIGHT = 52.dp
+private val CLIP_HEIGHT = 44.dp
+private val RULER_HEIGHT = 24.dp
+private val HANDLE_WIDTH = 20.dp
 private val PLAYHEAD_WIDTH = 2.dp
+private val ADD_BUTTON_SIZE = 40.dp
 
 /** Timeline scale in dp per second. Changes with zoom. */
 private val LocalDpPerSecond = compositionLocalOf { BASE_DP_PER_SECOND }
@@ -80,8 +105,13 @@ data class TimelineActions(
     val onNudgeTrimStart: (clipId: String, newStartMs: Long) -> Unit,
     val onNudgeTrimEnd: (clipId: String, newEndMs: Long) -> Unit,
     val onNudgeMove: (clipId: String, newStartMs: Long) -> Unit,
+    val onAdd: () -> Unit,
 )
 
+/**
+ * The timeline. The playhead stays fixed in the middle of the view and the tracks slide under it.
+ * Dragging the timeline moves the playhead, and playback scrolls the timeline.
+ */
 @Composable
 fun TimelineView(
     project: Project,
@@ -108,59 +138,130 @@ private fun TimelineBody(
     modifier: Modifier,
 ) {
     val dps = LocalDpPerSecond.current
+    val density = LocalDensity.current.density
     val scroll = rememberScrollState()
-    val contentMs = maxOf(project.durationMs + TRAILING_SPACE_MS, MIN_TIMELINE_MS)
-    val contentWidth = msToDp(contentMs, dps)
+    val contentWidth = msToDp(project.durationMs, dps)
     // Top layer first, so the stack reads like the picture. Audio sits at the bottom.
-    val rows = project.tracks.withIndex().sortedByDescending { it.index }
+    val rows = project.tracks.withIndex().sortedByDescending { it.index }.map { it.value }
+    val latestSeek by rememberUpdatedState(actions.onSeek)
+    // The scroll position this code last set itself. Scroll changes that match it are not the user's.
+    val selfScrollPx = remember { intArrayOf(NO_SCROLL) }
 
-    Row(modifier.fillMaxWidth()) {
-        Column {
-            rows.forEach { (_, track) ->
-                TrackLabel(project, track, track.id == activeTrackId) { actions.onSelectTrack(track.id) }
-            }
+    // Follow the playhead: playback and button seeks scroll the timeline to the matching spot.
+    LaunchedEffect(playheadMs, dps, project.durationMs) {
+        // A finger or a fling is moving the timeline. It owns the position until it settles.
+        if (scroll.isScrollInProgress) return@LaunchedEffect
+        val target = msToPx(playheadMs, density, dps).coerceIn(0, scroll.maxValue)
+        if (target != scroll.value) {
+            selfScrollPx[0] = target
+            scroll.scrollTo(target)
         }
-        Box(Modifier.horizontalScroll(scroll)) {
-            Column(Modifier.width(contentWidth)) {
-                rows.forEach { (_, track) ->
-                    val peerIds = rows.filter { it.value.kind == track.kind }.map { it.value.id }
-                    Lane(track, selectedClipId, actions, contentWidth, peerIds)
+    }
+    // Dragging or flinging the timeline moves the playhead.
+    LaunchedEffect(dps, density) {
+        snapshotFlow { scroll.value }.collect { px ->
+            if (scroll.isScrollInProgress && px != selfScrollPx[0]) latestSeek(pxToMs(px.toFloat(), density, dps))
+        }
+    }
+
+    BoxWithConstraints(modifier.fillMaxWidth().background(Palette.Panel)) {
+        val sidePadding = maxWidth / 2
+        Row(Modifier.fillMaxSize().horizontalScroll(scroll)) {
+            Spacer(Modifier.width(sidePadding))
+            Column(Modifier.width(contentWidth).fillMaxHeight()) {
+                Ruler(project.durationMs, contentWidth)
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                    val peers = { kind: TrackKind -> rows.filter { it.kind == kind }.map { it.id } }
+                    rows.forEach { track ->
+                        Lane(project, track, track.id == activeTrackId, selectedClipId, actions, contentWidth, peers(track.kind))
+                    }
                 }
             }
-            Box(
-                Modifier
-                    .offset(x = msToDp(playheadMs, dps))
-                    .width(PLAYHEAD_WIDTH)
-                    .height(LANE_HEIGHT * rows.size)
-                    .background(MaterialTheme.colorScheme.tertiary),
-            )
+            Spacer(Modifier.width(sidePadding))
         }
+        Playhead(Modifier.align(Alignment.TopCenter))
+        AddButton(actions.onAdd, Modifier.align(Alignment.CenterEnd).padding(end = 8.dp))
     }
 }
 
 @Composable
-private fun TrackLabel(project: Project, track: Track, isActive: Boolean, onClick: () -> Unit) {
-    val name = trackName(project, track)
-    val description = if (isActive) {
-        stringResource(R.string.active_track_selected, name)
-    } else {
-        stringResource(R.string.active_track_select, name)
+private fun Playhead(modifier: Modifier) {
+    val description = stringResource(R.string.playhead_label)
+    Box(
+        modifier
+            .fillMaxHeight()
+            .width(PLAYHEAD_WIDTH)
+            .background(Color.White)
+            .semantics { contentDescription = description },
+    )
+}
+
+@Composable
+private fun AddButton(onClick: () -> Unit, modifier: Modifier) {
+    val label = stringResource(R.string.add_media)
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = Color.White,
+        contentColor = Color.Black,
+        shadowElevation = 4.dp,
+        modifier = modifier.size(ADD_BUTTON_SIZE).semantics { contentDescription = label },
+    ) {
+        Box(contentAlignment = Alignment.Center) { Icon(EditorIcons.Add, contentDescription = null) }
     }
+}
+
+/** Second marks along the top of the timeline. Spacing adapts to zoom so labels never crowd. */
+@Composable
+private fun Ruler(durationMs: Long, width: Dp) {
+    val dps = LocalDpPerSecond.current
+    val measurer = rememberTextMeasurer()
+    val style = TextStyle(color = Palette.TextSecondary, fontSize = 10.sp)
+    val stepSeconds = TICK_STEPS_SECONDS.firstOrNull { it * dps >= MIN_TICK_SPACING_DP } ?: TICK_STEPS_SECONDS.last()
+    Canvas(Modifier.width(width).height(RULER_HEIGHT)) {
+        val totalSeconds = ceil(durationMs / MS_PER_SECOND).toInt()
+        var second = 0
+        while (second <= totalSeconds) {
+            val x = second * dps.dp.toPx()
+            drawLine(Palette.Divider, Offset(x, size.height - 6.dp.toPx()), Offset(x, size.height), strokeWidth = 1.dp.toPx())
+            drawText(measurer, clockLabel(second), Offset(x + 3.dp.toPx(), 2.dp.toPx()), style)
+            second += stepSeconds
+        }
+    }
+}
+
+private fun clockLabel(seconds: Int): String = "%d:%02d".format(seconds / SECONDS_PER_MINUTE, seconds % SECONDS_PER_MINUTE)
+
+private const val SECONDS_PER_MINUTE = 60
+
+@Composable
+private fun Lane(
+    project: Project,
+    track: Track,
+    isActive: Boolean,
+    selectedClipId: String?,
+    actions: TimelineActions,
+    width: Dp,
+    peerIds: List<String>,
+) {
+    val name = trackName(project, track)
+    val description = if (isActive) stringResource(R.string.active_track_selected, name) else stringResource(R.string.active_track_select, name)
     Box(
         Modifier
-            .width(LABEL_WIDTH)
+            .width(width)
             .height(LANE_HEIGHT)
-            .clickable(onClick = onClick)
+            .background(if (isActive) Palette.LaneActive else Palette.Lane)
             .semantics { contentDescription = description; selected = isActive }
-            .background(if (isActive) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-            .padding(horizontal = 8.dp),
-        contentAlignment = Alignment.CenterStart,
+            .pointerInput(track.id) {
+                detectTapGestures {
+                    actions.onSelectClip(null)
+                    actions.onSelectTrack(track.id)
+                }
+            },
     ) {
-        // The active layer is shown by both background and a leading marker, never by color alone.
-        Text(
-            text = if (isActive) "> $name" else name,
-            style = MaterialTheme.typography.labelMedium,
-        )
+        track.clips.forEach { clip ->
+            ClipBlock(clip, clip.id == selectedClipId, actions, peerIds, peerIds.indexOf(track.id))
+        }
     }
 }
 
@@ -173,28 +274,6 @@ private fun trackName(project: Project, track: Track): String =
     }
 
 @Composable
-private fun Lane(track: Track, selectedClipId: String?, actions: TimelineActions, width: Dp, peerIds: List<String>) {
-    val densityScale = LocalDensity.current.density
-    val dps = LocalDpPerSecond.current
-    Box(
-        Modifier
-            .width(width)
-            .height(LANE_HEIGHT)
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
-            .pointerInput(dps) {
-                detectTapGestures { offset ->
-                    actions.onSelectClip(null)
-                    actions.onSeek(pxToMs(offset.x, densityScale, dps))
-                }
-            },
-    ) {
-        track.clips.forEach { clip ->
-            ClipBlock(clip, clip.id == selectedClipId, actions, peerIds, peerIds.indexOf(track.id))
-        }
-    }
-}
-
-@Composable
 private fun ClipBlock(clip: Clip, isSelected: Boolean, actions: TimelineActions, peerIds: List<String>, ownIndex: Int) {
     val densityScale = LocalDensity.current.density
     val dps = LocalDpPerSecond.current
@@ -205,21 +284,21 @@ private fun ClipBlock(clip: Clip, isSelected: Boolean, actions: TimelineActions,
         R.string.clip_description, typeName, formatTimecode(clip.durationMs), formatTimecode(clip.timelineStartMs),
     )
     val nudgeActions = nudgeActions(clip, actions)
+    val width = msToDp(clip.durationMs, dps)
 
     Box(
         Modifier
             .offset(x = msToDp(clip.timelineStartMs, dps), y = (LANE_HEIGHT - CLIP_HEIGHT) / 2 + (dragDy / densityScale).dp)
-            .width(msToDp(clip.durationMs, dps))
+            .width(width)
             .height(CLIP_HEIGHT)
             .semantics { contentDescription = description; selected = isSelected; customActions = nudgeActions },
     ) {
         Surface(
             color = clipColor(clip.type),
-            shape = RoundedCornerShape(6.dp),
-            border = if (isSelected) BorderStroke(3.dp, MaterialTheme.colorScheme.onSurface) else null,
+            shape = RoundedCornerShape(8.dp),
+            border = if (isSelected) BorderStroke(2.dp, Color.White) else null,
             modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight()
+                .fillMaxSize()
                 .clickable { actions.onSelectClip(clip.id) }
                 .pointerInput(clip.id, dps, ownIndex, peerIds) {
                     var originMs = 0L
@@ -250,13 +329,7 @@ private fun ClipBlock(clip: Clip, isSelected: Boolean, actions: TimelineActions,
                     )
                 },
         ) {
-            Text(
-                text = typeName,
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.Black,
-                maxLines = 1,
-                modifier = Modifier.padding(start = HANDLE_WIDTH / 2 + 4.dp, top = 4.dp),
-            )
+            ClipFace(clip, width)
         }
         if (isSelected) {
             TrimHandle(
@@ -273,6 +346,65 @@ private fun ClipBlock(clip: Clip, isSelected: Boolean, actions: TimelineActions,
                 onGestureStart = actions.onGestureStart,
                 onEdgeTo = { actions.onTrimEndTo(clip.id, it) },
             )
+        }
+    }
+}
+
+/** What shows inside a clip: a strip of frames for pictures, a label for sound and text. */
+@Composable
+private fun ClipFace(clip: Clip, width: Dp) {
+    when (clip.type) {
+        ClipType.VIDEO, ClipType.IMAGE -> {
+            ThumbnailStrip(clip, width)
+            Box(Modifier.fillMaxSize().padding(start = 6.dp, bottom = 3.dp), contentAlignment = Alignment.BottomStart) {
+                Text(
+                    text = formatDuration(clip.durationMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    modifier = Modifier.background(Color(0x99000000), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp),
+                )
+            }
+        }
+        ClipType.AUDIO -> ClipLabel(stringResource(R.string.type_audio), EditorIcons.Audio)
+        ClipType.TEXT -> ClipLabel(clip.text?.text.orEmpty(), EditorIcons.Text)
+    }
+}
+
+@Composable
+private fun ClipLabel(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector) {
+    Row(Modifier.fillMaxSize().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 6.dp),
+        )
+    }
+}
+
+@Composable
+private fun ThumbnailStrip(clip: Clip, width: Dp) {
+    val tiles = ceil(width.value / CLIP_HEIGHT.value).toInt().coerceIn(1, MAX_THUMBNAIL_TILES)
+    val isVideo = clip.type == ClipType.VIDEO
+    Row(Modifier.fillMaxSize()) {
+        repeat(tiles) { index ->
+            val offsetMs = if (isVideo) (clip.sourceSpanMs * (index + 0.5) / tiles).toLong() else 0L
+            val atMs = (clip.sourceInMs + offsetMs) / THUMBNAIL_TIME_STEP_MS * THUMBNAIL_TIME_STEP_MS
+            val bitmap by rememberThumbnail(clip.uri, isVideo, atMs, THUMBNAIL_PX)
+            val picture = bitmap
+            if (picture != null) {
+                Image(
+                    bitmap = picture,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+            } else {
+                Box(Modifier.weight(1f).fillMaxHeight())
+            }
         }
     }
 }
@@ -297,7 +429,8 @@ private fun BoxScope.TrimHandle(
             .align(alignment)
             .width(HANDLE_WIDTH)
             .fillMaxHeight()
-            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f), RoundedCornerShape(4.dp))
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color.White)
             .semantics { contentDescription = description }
             .pointerInput(dps) {
                 var originMs = 0L
@@ -315,7 +448,10 @@ private fun BoxScope.TrimHandle(
                     },
                 )
             },
-    )
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.width(2.dp).height(16.dp).background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(1.dp)))
+    }
 }
 
 /** Screen-reader alternatives to dragging. Each moves an edge or the whole clip by half a second. */
@@ -347,15 +483,20 @@ private fun typeName(type: ClipType): String = stringResource(
     },
 )
 
-/** Clip fills are light enough for black text. Type is also written on each clip, never color alone. */
+/** Fill behind a clip. Pictures cover it with frames. Sound and text are told apart by icon and label, not only colour. */
 private fun clipColor(type: ClipType): Color = when (type) {
-    ClipType.VIDEO -> Color(0xFF8AB4F8)
-    ClipType.IMAGE -> Color(0xFF81C995)
-    ClipType.AUDIO -> Color(0xFFFDD663)
-    ClipType.TEXT -> Color(0xFFF28B82)
+    ClipType.VIDEO -> Color(0xFF2A3447)
+    ClipType.IMAGE -> Color(0xFF2A3447)
+    ClipType.AUDIO -> Color(0xFF1F5F66)
+    ClipType.TEXT -> Color(0xFF7A4B1E)
 }
 
+private fun formatDuration(ms: Long): String = "%.1fs".format(java.util.Locale.US, ms / MS_PER_SECOND)
+
 private fun msToDp(ms: Long, dpPerSecond: Float): Dp = (ms / MS_PER_SECOND * dpPerSecond).dp
+
+private fun msToPx(ms: Long, densityScale: Float, dpPerSecond: Float): Int =
+    (ms / MS_PER_SECOND * dpPerSecond * densityScale).roundToInt()
 
 private fun pxToMs(px: Float, densityScale: Float, dpPerSecond: Float): Long =
     (px / densityScale / dpPerSecond * MS_PER_SECOND).roundToLong()

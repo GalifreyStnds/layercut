@@ -7,7 +7,25 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
 /** What the project list shows. Cheap to build from a saved project. */
-data class ProjectSummary(val id: String, val name: String, val updatedAtMs: Long, val durationMs: Long)
+data class ProjectSummary(
+    val id: String,
+    val name: String,
+    val updatedAtMs: Long,
+    val durationMs: Long,
+    /** The first picture in the project, used as its cover. Null when the project has no picture yet. */
+    val cover: Cover? = null,
+) {
+    /** A still to show for a project: [uri] is the media file, and [isVideo] says to grab a frame from it. */
+    data class Cover(val uri: String, val isVideo: Boolean, val atMs: Long)
+}
+
+/** The earliest picture clip on the visual tracks, or null when there is none. */
+fun Project.coverOrNull(): ProjectSummary.Cover? = tracks
+    .filter { it.kind == TrackKind.VISUAL }
+    .flatMap { it.clips }
+    .filter { it.type == ClipType.VIDEO || it.type == ClipType.IMAGE }
+    .minByOrNull { it.timelineStartMs }
+    ?.let { ProjectSummary.Cover(it.uri, it.type == ClipType.VIDEO, it.sourceInMs) }
 
 /**
  * Saves projects as `<root>/<id>/project.json`. Media the project owns (freeze frames, voiceovers)
@@ -20,7 +38,7 @@ class ProjectStore(private val root: File) {
         return dirs.mapNotNull { dir ->
             try {
                 val project = load(dir.name) ?: return@mapNotNull null
-                ProjectSummary(project.id, project.name, project.updatedAtMs, project.durationMs)
+                ProjectSummary(project.id, project.name, project.updatedAtMs, project.durationMs, project.coverOrNull())
             } catch (e: ProjectFormatException) {
                 onSkipped(dir.name)
                 null

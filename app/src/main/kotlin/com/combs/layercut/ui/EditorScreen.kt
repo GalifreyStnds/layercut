@@ -8,27 +8,36 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -42,10 +51,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -60,19 +71,24 @@ import com.combs.layercut.EditorViewModel
 import com.combs.layercut.PreviewController
 import com.combs.layercut.R
 import com.combs.layercut.core.CanvasAspect
+import com.combs.layercut.core.Clip
+import com.combs.layercut.core.ClipType
 import com.combs.layercut.core.formatTimecode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private const val PREVIEW_SHORT_SIDE = 540
-private val PREVIEW_HEIGHT = 280.dp
 private const val REBUILD_DEBOUNCE_MS = 250L
 private const val PLAYHEAD_POLL_MS = 33L
 private const val AUDIO_MIME = "audio/*"
 private const val ZOOM_STEP = 1.5f
 private const val MIN_ZOOM = 0.25f
 private const val MAX_ZOOM = 8f
+private val TIMELINE_HEIGHT = 188.dp
+private val TIMELINE_HEIGHT_WITH_PANEL = 116.dp
+private val PANEL_MAX_HEIGHT = 300.dp
+private val TOOL_WIDTH = 68.dp
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -84,6 +100,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
     var playheadMs by remember { mutableLongStateOf(0L) }
     var playing by remember { mutableStateOf(false) }
     var zoom by remember { mutableFloatStateOf(1f) }
+    var openTool by remember { mutableStateOf<InspectorTab?>(null) }
     var showText by remember { mutableStateOf(false) }
     var showStickers by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
@@ -110,7 +127,6 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         }
     }
 
-    BackHandler(onBack = viewModel::closeProject)
 
     // Save whenever the app leaves the screen so nothing is lost if Android ends the process.
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -164,7 +180,11 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
     }
 
     val timelineActions = TimelineActions(
-        onSelectClip = viewModel::selectClip,
+        onSelectClip = { id ->
+            viewModel.selectClip(id)
+            // Selecting a clip also makes its layer the one new media lands on.
+            id?.let { state.project.findClip(it)?.first?.id }?.let(viewModel::setActiveTrack)
+        },
         onSelectTrack = viewModel::setActiveTrack,
         onSeek = seek,
         onGestureStart = viewModel::beginGesture,
@@ -175,6 +195,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         onNudgeTrimStart = viewModel::nudgeTrimStart,
         onNudgeTrimEnd = viewModel::nudgeTrimEnd,
         onNudgeMove = viewModel::nudgeMove,
+        onAdd = { pickVisual.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
     )
     val inspectorActions = InspectorActions(
         onAdjust = viewModel::adjustSelected,
@@ -184,7 +205,19 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         onRemoveKeyframe = { viewModel.removeKeyframeSelected(playheadMs) },
         onDetachAudio = viewModel::detachAudioSelected,
     )
+
     val selected = state.selectedClipId?.let { state.project.findClip(it)?.second }
+    // A tool panel only makes sense for the clip that opened it.
+    LaunchedEffect(state.selectedClipId) { openTool = null }
+    val panelTool = openTool.takeIf { selected != null && it in tabsFor(selected) }
+
+    BackHandler {
+        when {
+            panelTool != null -> openTool = null
+            selected != null -> viewModel.selectClip(null)
+            else -> viewModel.closeProject()
+        }
+    }
 
     ExportDialog(state.export, onCancel = viewModel::cancelExport, onDismiss = viewModel::dismissExport)
     if (showText) {
@@ -216,24 +249,33 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         )
     }
 
+    val addMedia = { pickVisual.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
+        containerColor = Palette.Canvas,
+        contentWindowInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp),
         modifier = Modifier.safeDrawingPadding(),
     ) { padding ->
-        Column(
-            Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            TopBar(
+                onBack = viewModel::closeProject,
+                onSettings = { showSettings = true },
+                onExport = startExport,
+            )
             if (state.importing > 0) {
-                androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text(stringResource(R.string.importing, state.importing))
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(
+                    stringResource(R.string.importing, state.importing),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Palette.TextSecondary,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                )
             }
-            PreviewSurface(preview, state.project.canvas, isEmpty = durationMs == 0L)
-
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                PreviewSurface(preview, state.project.canvas)
+                if (durationMs == 0L) EmptyState(onAdd = addMedia)
+            }
             TransportBar(
                 playing = playing,
                 playheadMs = playheadMs,
@@ -242,30 +284,10 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                     if (playing) preview.pause() else preview.play()
                     playing = !playing
                 },
-                onSeek = seek,
-            )
-
-            ProjectToolbar(
-                recording = state.recording,
-                onProjects = viewModel::closeProject,
-                onAddMedia = { pickVisual.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
-                onAddAudio = { pickAudio.launch(arrayOf(AUDIO_MIME)) },
-                onAddText = { showText = true },
-                onAddSticker = { showStickers = true },
-                onRecord = toggleRecording,
-                onSettings = { showSettings = true },
-                onExport = startExport,
-            )
-            EditToolbar(
-                onSplit = { viewModel.splitSelected(playheadMs) },
-                onDuplicate = viewModel::duplicateSelected,
-                onFreeze = { viewModel.freezeSelected(playheadMs) },
-                onDelete = viewModel::deleteSelected,
                 onUndo = viewModel::undo,
                 onZoomOut = { zoom = (zoom / ZOOM_STEP).coerceAtLeast(MIN_ZOOM) },
                 onZoomIn = { zoom = (zoom * ZOOM_STEP).coerceAtMost(MAX_ZOOM) },
             )
-
             TimelineView(
                 project = state.project,
                 selectedClipId = state.selectedClipId,
@@ -273,37 +295,74 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                 playheadMs = playheadMs,
                 actions = timelineActions,
                 zoom = zoom,
+                modifier = Modifier.height(if (panelTool != null) TIMELINE_HEIGHT_WITH_PANEL else TIMELINE_HEIGHT),
             )
+            if (selected != null && panelTool != null) {
+                ToolPanel(panelTool, selected, playheadMs, inspectorActions, onDone = { openTool = null })
+            } else {
+                ToolStrip(
+                    selected = selected,
+                    recording = state.recording,
+                    onOpenTool = { openTool = it },
+                    onBack = { viewModel.selectClip(null) },
+                    onAddMedia = addMedia,
+                    onAddAudio = { pickAudio.launch(arrayOf(AUDIO_MIME)) },
+                    onAddText = { showText = true },
+                    onAddSticker = { showStickers = true },
+                    onRecord = toggleRecording,
+                    onSplit = { viewModel.splitSelected(playheadMs) },
+                    onDuplicate = viewModel::duplicateSelected,
+                    onFreeze = { viewModel.freezeSelected(playheadMs) },
+                    onDelete = viewModel::deleteSelected,
+                )
+            }
+        }
+    }
+}
 
-            if (selected != null) Inspector(selected, playheadMs, inspectorActions)
+@Composable
+private fun TopBar(onBack: () -> Unit, onSettings: () -> Unit, onExport: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onBack) { Icon(EditorIcons.Back, contentDescription = stringResource(R.string.projects)) }
+        Spacer(Modifier.weight(1f))
+        IconButton(onClick = onSettings) { Icon(EditorIcons.Settings, contentDescription = stringResource(R.string.settings)) }
+        Button(onClick = onExport, shape = CircleShape, modifier = Modifier.padding(end = 8.dp)) {
+            Icon(EditorIcons.Export, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text(stringResource(R.string.export), modifier = Modifier.padding(start = 6.dp))
         }
     }
 }
 
 @OptIn(UnstableApi::class)
 @Composable
-private fun PreviewSurface(preview: PreviewController, canvas: CanvasAspect, isEmpty: Boolean) {
+private fun PreviewSurface(preview: PreviewController, canvas: CanvasAspect) {
     val description = stringResource(R.string.preview_description)
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(PREVIEW_HEIGHT)
-            .background(Color.DarkGray),
-        contentAlignment = Alignment.Center,
-    ) {
-        AndroidView(
-            factory = { ctx -> SurfaceView(ctx).also(preview::attach) },
-            modifier = Modifier
-                .aspectRatio(canvas.widthRatio.toFloat() / canvas.heightRatio)
-                .background(Color.Black)
-                .semantics { contentDescription = description },
+    AndroidView(
+        factory = { ctx -> SurfaceView(ctx).also(preview::attach) },
+        modifier = Modifier
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .aspectRatio(canvas.widthRatio.toFloat() / canvas.heightRatio)
+            .background(Color.Black)
+            .semantics { contentDescription = description },
+    )
+}
+
+/** Shown over the preview before anything has been added. */
+@Composable
+private fun EmptyState(onAdd: () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(
+            text = stringResource(R.string.empty_hint),
+            style = MaterialTheme.typography.bodyMedium,
+            color = Palette.TextSecondary,
+            textAlign = TextAlign.Center,
         )
-        if (isEmpty) {
-            Text(
-                text = stringResource(R.string.empty_hint),
-                color = Color.White,
-                style = MaterialTheme.typography.bodyMedium,
-            )
+        Button(onClick = onAdd, shape = CircleShape) {
+            Icon(EditorIcons.Media, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text(stringResource(R.string.add_media), modifier = Modifier.padding(start = 8.dp))
         }
     }
 }
@@ -314,72 +373,151 @@ private fun TransportBar(
     playheadMs: Long,
     durationMs: Long,
     onTogglePlay: () -> Unit,
-    onSeek: (Long) -> Unit,
+    onUndo: () -> Unit,
+    onZoomOut: () -> Unit,
+    onZoomIn: () -> Unit,
 ) {
-    val seekLabel = stringResource(R.string.seek_label)
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Button(onClick = onTogglePlay, enabled = durationMs > 0) {
-            Text(stringResource(if (playing) R.string.pause else R.string.play))
+    val playLabel = stringResource(if (playing) R.string.pause else R.string.play)
+    Row(
+        Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(Modifier.weight(1f)) {
+            Text(formatTimecode(playheadMs), style = MaterialTheme.typography.labelLarge)
+            Text(
+                " / ${formatTimecode(durationMs)}",
+                style = MaterialTheme.typography.labelLarge,
+                color = Palette.TextSecondary,
+            )
         }
-        Text(
-            text = "${formatTimecode(playheadMs)} / ${formatTimecode(durationMs)}",
-            style = MaterialTheme.typography.labelLarge,
-        )
-        Slider(
-            value = playheadMs.toFloat(),
-            onValueChange = { onSeek(it.toLong()) },
-            valueRange = 0f..durationMs.coerceAtLeast(1L).toFloat(),
+        Surface(
+            onClick = onTogglePlay,
             enabled = durationMs > 0,
-            modifier = Modifier
-                .weight(1f)
-                .semantics { contentDescription = seekLabel },
-        )
+            shape = CircleShape,
+            color = Color.White,
+            contentColor = Color.Black,
+            modifier = Modifier.size(40.dp).semantics { contentDescription = playLabel },
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(if (playing) EditorIcons.Pause else EditorIcons.Play, contentDescription = null)
+            }
+        }
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onZoomOut) { Icon(EditorIcons.Remove, contentDescription = stringResource(R.string.zoom_out)) }
+            IconButton(onClick = onZoomIn) { Icon(EditorIcons.Add, contentDescription = stringResource(R.string.zoom_in)) }
+            IconButton(onClick = onUndo) { Icon(EditorIcons.Undo, contentDescription = stringResource(R.string.undo)) }
+        }
     }
 }
 
+/** The row of tools under the timeline. What it offers depends on whether a clip is selected. */
 @Composable
-private fun ProjectToolbar(
+private fun ToolStrip(
+    selected: Clip?,
     recording: Boolean,
-    onProjects: () -> Unit,
+    onOpenTool: (InspectorTab) -> Unit,
+    onBack: () -> Unit,
     onAddMedia: () -> Unit,
     onAddAudio: () -> Unit,
     onAddText: () -> Unit,
     onAddSticker: () -> Unit,
     onRecord: () -> Unit,
-    onSettings: () -> Unit,
-    onExport: () -> Unit,
-) {
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilledTonalButton(onClick = onProjects) { Text(stringResource(R.string.projects)) }
-        FilledTonalButton(onClick = onAddMedia) { Text(stringResource(R.string.add_media)) }
-        FilledTonalButton(onClick = onAddAudio) { Text(stringResource(R.string.add_audio)) }
-        FilledTonalButton(onClick = onAddText) { Text(stringResource(R.string.add_text)) }
-        FilledTonalButton(onClick = onAddSticker) { Text(stringResource(R.string.add_sticker)) }
-        FilledTonalButton(onClick = onRecord) {
-            Text(stringResource(if (recording) R.string.stop_recording else R.string.voiceover))
-        }
-        FilledTonalButton(onClick = onSettings) { Text(stringResource(R.string.settings)) }
-        Button(onClick = onExport) { Text(stringResource(R.string.export)) }
-    }
-}
-
-@Composable
-private fun EditToolbar(
     onSplit: () -> Unit,
     onDuplicate: () -> Unit,
     onFreeze: () -> Unit,
     onDelete: () -> Unit,
-    onUndo: () -> Unit,
-    onZoomOut: () -> Unit,
-    onZoomIn: () -> Unit,
 ) {
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilledTonalButton(onClick = onSplit) { Text(stringResource(R.string.split)) }
-        FilledTonalButton(onClick = onDuplicate) { Text(stringResource(R.string.duplicate)) }
-        FilledTonalButton(onClick = onFreeze) { Text(stringResource(R.string.freeze)) }
-        FilledTonalButton(onClick = onDelete) { Text(stringResource(R.string.delete_clip)) }
-        FilledTonalButton(onClick = onUndo) { Text(stringResource(R.string.undo)) }
-        FilledTonalButton(onClick = onZoomOut) { Text(stringResource(R.string.zoom_out)) }
-        FilledTonalButton(onClick = onZoomIn) { Text(stringResource(R.string.zoom_in)) }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(Palette.Panel)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+    ) {
+        if (selected == null) {
+            ToolButton(EditorIcons.Media, R.string.add_media, onAddMedia)
+            ToolButton(EditorIcons.Audio, R.string.add_audio, onAddAudio)
+            ToolButton(EditorIcons.Text, R.string.add_text, onAddText)
+            ToolButton(EditorIcons.Sticker, R.string.add_sticker, onAddSticker)
+            ToolButton(
+                if (recording) EditorIcons.Stop else EditorIcons.Mic,
+                if (recording) R.string.stop_recording else R.string.voiceover,
+                onRecord,
+                tint = if (recording) Palette.Danger else Color.Unspecified,
+            )
+        } else {
+            ToolButton(EditorIcons.Back, R.string.tool_back, onBack)
+            ToolButton(EditorIcons.Split, R.string.split, onSplit)
+            tabsFor(selected).forEach { tab -> ToolButton(tab.icon, tab.toolLabel, { onOpenTool(tab) }) }
+            ToolButton(EditorIcons.Copy, R.string.duplicate, onDuplicate)
+            if (selected.type == ClipType.VIDEO) ToolButton(EditorIcons.Freeze, R.string.freeze, onFreeze)
+            ToolButton(EditorIcons.Delete, R.string.delete_clip, onDelete, tint = Palette.Danger)
+        }
     }
 }
+
+@Composable
+private fun ToolButton(
+    icon: ImageVector,
+    @StringRes label: Int,
+    onClick: () -> Unit,
+    tint: Color = Color.Unspecified,
+) {
+    val text = stringResource(label)
+    Surface(
+        onClick = onClick,
+        color = Color.Transparent,
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier.width(TOOL_WIDTH),
+    ) {
+        Column(
+            Modifier.padding(vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(icon, contentDescription = null, tint = tint.takeIf { it != Color.Unspecified } ?: Palette.TextPrimary)
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                color = tint.takeIf { it != Color.Unspecified } ?: Palette.TextSecondary,
+                maxLines = 1,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+/** Settings for one tool. A check mark closes it. */
+@Composable
+private fun ToolPanel(
+    tab: InspectorTab,
+    clip: Clip,
+    playheadMs: Long,
+    actions: InspectorActions,
+    onDone: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().background(Palette.Panel)) {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(tab.toolLabel), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            IconButton(onClick = onDone) { Icon(EditorIcons.Check, contentDescription = stringResource(R.string.tool_done)) }
+        }
+        Box(Modifier.heightIn(max = PANEL_MAX_HEIGHT).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp)) {
+            InspectorTabContent(tab, clip, playheadMs, actions)
+        }
+    }
+}
+
+private val InspectorTab.icon: ImageVector
+    get() = when (this) {
+        InspectorTab.SPEED -> EditorIcons.Speed
+        InspectorTab.AUDIO -> EditorIcons.Volume
+        InspectorTab.MOVE -> EditorIcons.Move
+        InspectorTab.CROP -> EditorIcons.Crop
+        InspectorTab.LOOK -> EditorIcons.Filter
+        InspectorTab.ANIMATE -> EditorIcons.Animate
+        InspectorTab.TEXT -> EditorIcons.Text
+    }
+
+@get:StringRes
+private val InspectorTab.toolLabel: Int
+    get() = if (this == InspectorTab.AUDIO) R.string.tab_audio_volume else label

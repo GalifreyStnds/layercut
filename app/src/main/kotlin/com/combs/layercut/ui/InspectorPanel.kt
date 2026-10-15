@@ -9,10 +9,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -71,16 +67,10 @@ data class InspectorActions(
     val onDetachAudio: () -> Unit,
 )
 
-/** Edit controls for the selected clip, grouped into tabs. */
+/** The controls for one tool of the selected clip. */
 @Composable
-fun Inspector(clip: Clip, playheadMs: Long, actions: InspectorActions) {
-    val tabs = tabsFor(clip)
-    var chosen by remember(clip.type) { mutableStateOf(tabs.first()) }
-    val tab = if (chosen in tabs) chosen else tabs.first()
+fun InspectorTabContent(tab: InspectorTab, clip: Clip, playheadMs: Long, actions: InspectorActions) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        ChipRow {
-            tabs.forEach { ChoiceChip(stringResource(it.label), it == tab) { chosen = it } }
-        }
         when (tab) {
             InspectorTab.SPEED -> SpeedTab(clip, actions)
             InspectorTab.AUDIO -> AudioTab(clip, actions)

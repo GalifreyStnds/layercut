@@ -84,4 +84,20 @@ class ProjectStoreTest {
         assertTrue(dir.isDirectory)
         assertEquals(File(root, "p/media").canonicalPath, dir.canonicalPath)
     }
+
+    @Test
+    fun summaryCarriesTheFirstPictureAsCover() {
+        val video = Clip("v", "file:///v.mp4", ClipType.VIDEO, 5_000, 1_000, 3_000, 9_000)
+        val early = Clip("i", "file:///i.png", ClipType.IMAGE, 0, 0, 2_000, null)
+        val base = Project.empty().copy(id = "cover", updatedAtMs = 1L)
+        store.save(Timeline.addClip(Timeline.addClip(base, "v0", video, atMs = 4_000L), "v0", early, atMs = 0L))
+        val cover = store.list().single().cover
+        assertEquals(ProjectSummary.Cover("file:///i.png", isVideo = false, atMs = 0L), cover)
+    }
+
+    @Test
+    fun summaryHasNoCoverForAnEmptyProject() {
+        store.save(Project.empty().copy(id = "blank", updatedAtMs = 1L))
+        assertNull(store.list().single().cover)
+    }
 }
