@@ -45,7 +45,27 @@ class PreviewController(
                 AppLog.error("preview_error", error, fields = arrayOf("code" to error.errorCodeName))
                 onError()
             }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                AppLog.info("preview_state", fields = arrayOf("state" to playbackState))
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                AppLog.info("preview_playing", fields = arrayOf("playing" to isPlaying, "volume" to next.volume))
+            }
+
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                AppLog.info("preview_audio_session", fields = arrayOf("id" to audioSessionId))
+            }
         })
+        AppLog.info(
+            "preview_load",
+            fields = arrayOf(
+                "sequences" to composition.sequences.size,
+                "items" to composition.sequences.joinToString("|") { it.editedMediaItems.size.toString() },
+                "durationMs" to projectDurationMs,
+            ),
+        )
         surfaceView?.let(next::setVideoSurfaceView)
         next.setComposition(composition)
         next.prepare()

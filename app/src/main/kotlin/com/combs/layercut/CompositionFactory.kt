@@ -61,11 +61,19 @@ object CompositionFactory {
         // Image layers can drive the output frame rate, so they match the export rate.
         val imageFps = maxOf(DEFAULT_FRAME_RATE, exportFps ?: DEFAULT_FRAME_RATE)
         // Every picture layer lasts the full project, so no input ends early and freezes on its last frame.
+        // Empty stretches are filled with a transparent picture, never a gap. A gap has no video, and the
+        // preview player only draws once every layer has a picture to show.
         val sequences = layers.map { layer ->
-            buildSequence(layer.clips, project.durationMs, isPicture = true) {
-                toVisualItem(it, layer, text, generated, project, canvasW, shortSide, imageFps)
-            }
-        } + audioTracks.map { track -> buildSequence(track.clips, 0L, isPicture = false, ::toAudioItem) }
+            buildSequence(
+                clips = layer.clips,
+                totalMs = project.durationMs,
+                isPicture = true,
+                toItem = { toVisualItem(it, layer, text, generated, project, canvasW, shortSide, imageFps) },
+                fill = { ms -> imageItem(generated.transparent(), ms, emptyList(), imageFps) },
+            )
+        } + audioTracks.map { track ->
+            buildSequence(track.clips, 0L, isPicture = false, toItem = ::toAudioItem, fill = null)
+        }
 
         // Video clips carry their own sound, and image or gap stretches need silence to stay in sync.
         // Forcing an audio track makes Media3 generate that silence. The API is deprecated in newer
@@ -87,20 +95,26 @@ object CompositionFactory {
         totalMs: Long,
         isPicture: Boolean,
         toItem: (Clip) -> EditedMediaItem,
+        fill: ((Long) -> EditedMediaItem)?,
     ): EditedMediaItemSequence {
-        // A sequence that starts with a gap must say which kind of track it carries.
+        // Picture layers carry video clips that have sound, and may start with a picture that has none.
+        // Forcing both tracks lets any mix of pictures and sounding clips share one layer. Audio tracks
+        // carry sound only.
         @Suppress("DEPRECATION")
         val builder = EditedMediaItemSequence.Builder()
             .experimentalSetForceVideoTrack(isPicture)
-            .experimentalSetForceAudioTrack(!isPicture)
+            .experimentalSetForceAudioTrack(true)
+        fun pad(ms: Long) {
+            if (ms <= 0) return
+            if (fill != null) builder.addItem(fill(ms)) else builder.addGap(ms * US_PER_MS)
+        }
         var cursorMs = 0L
         for (clip in clips.sortedBy { it.timelineStartMs }) {
-            val gapMs = clip.timelineStartMs - cursorMs
-            if (gapMs > 0) builder.addGap(gapMs * US_PER_MS)
+            pad(clip.timelineStartMs - cursorMs)
             builder.addItem(toItem(clip))
             cursorMs = clip.timelineEndMs
         }
-        if (totalMs > cursorMs) builder.addGap((totalMs - cursorMs) * US_PER_MS)
+        pad(totalMs - cursorMs)
         return builder.build()
     }
 
