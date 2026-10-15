@@ -17,15 +17,27 @@ import com.combs.layercut.core.Watermark
 @UnstableApi
 class LayerCompositor(
     private val canvas: Size,
-    private val layers: List<Layer>,
-    private val watermark: Watermark,
+    layers: List<Layer>,
+    watermark: Watermark,
 ) : VideoCompositorSettings {
+    @Volatile private var layers: List<Layer> = layers
+    @Volatile private var watermark: Watermark = watermark
     private val hidden: OverlaySettings = StaticOverlaySettings.Builder().setAlphaScale(0f).build()
+
+    /**
+     * Swaps in new placements while the player keeps running. The layer list must have the same shape
+     * as the one the media was built from, which holds whenever [com.combs.layercut.core.previewKey] is unchanged.
+     */
+    fun update(layers: List<Layer>, watermark: Watermark) {
+        this.layers = layers
+        this.watermark = watermark
+    }
 
     override fun getOutputSize(inputSizes: List<Size>): Size = canvas
 
     override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings {
-        val layer = layers.getOrNull(inputId) ?: return hidden
+        val currentLayers = layers
+        val layer = currentLayers.getOrNull(inputId) ?: return hidden
         val timeMs = presentationTimeUs / US_PER_MS
         val spot = Layers.placementAt(layer, timeMs, canvas.width, canvas.height, watermark) ?: return hidden
         return StaticOverlaySettings.Builder()

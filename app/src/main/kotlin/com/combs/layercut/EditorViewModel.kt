@@ -55,6 +55,10 @@ data class EditorUiState(
     val inEditor: Boolean = false,
     val recording: Boolean = false,
     val importing: Int = 0,
+    /** Videos still being shrunk into preview copies. */
+    val proxiesPending: Int = 0,
+    /** Counts finished preview copies, so the editor reloads the preview when one lands. */
+    val proxyVersion: Int = 0,
     val export: ExportState = ExportState.Idle,
     val projects: List<ProjectSummary> = emptyList(),
     val selectedClipId: String? = null,
@@ -117,6 +121,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             _state.update {
                 it.copy(project = loaded, inEditor = true, selectedClipId = null, activeTrackId = EditorUiState.BASE_TRACK_ID)
             }
+            ensureProxies()
         }
     }
 
@@ -426,8 +431,40 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             }
             if (failures > 0) postMessage(R.string.msg_import_failed)
             AppLog.info("import_finished", requestId, "failed" to failures)
+            ensureProxies()
         }
     }
+
+    private var proxyJob: Job? = null
+
+    /**
+     * Shrinks large videos into small preview copies, one at a time, in the background. The editor
+     * reloads its preview each time one finishes. Exports always use the original files.
+     */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun ensureProxies() {
+        if (proxyJob?.isActive == true) return
+        proxyJob = viewModelScope.launch {
+            val app = getApplication<Application>()
+            val store = ProxyStore(app)
+            val generator = ProxyGenerator(app, store)
+            while (true) {
+                val todo = withContext(Dispatchers.IO) { pendingProxySources(store) }
+                _state.update { it.copy(proxiesPending = todo.size) }
+                val next = todo.firstOrNull() ?: break
+                // A failed attempt is recorded by the generator, so the same file is never retried in a loop.
+                if (generator.generate(next)) _state.update { it.copy(proxyVersion = it.proxyVersion + 1) }
+            }
+        }
+    }
+
+    private fun pendingProxySources(store: ProxyStore): List<String> =
+        _state.value.project.tracks
+            .flatMap { it.clips }
+            .filter { it.type == ClipType.VIDEO && store.needsProxy(it.widthPx, it.heightPx) }
+            .map { it.uri }
+            .distinct()
+            .filter { store.existing(it) == null && !store.hasFailed(it) }
 
     fun importAudio(uri: Uri, playheadMs: Long) {
         viewModelScope.launch {

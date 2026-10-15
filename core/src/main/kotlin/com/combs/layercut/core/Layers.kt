@@ -40,7 +40,11 @@ object Layers {
     /** Background images are this many pixels per aspect-ratio unit, so they match the canvas shape exactly. */
     const val BACKGROUND_UNIT_PX = 4
 
-    fun from(project: Project): List<Layer> {
+    /**
+     * The layers for [project]. A preview skips the blurred backdrops, because each one decodes its
+     * clip a second time, which is the most expensive thing the preview can do.
+     */
+    fun from(project: Project, includeBackdrops: Boolean = true): List<Layer> {
         val visual = project.tracks.filter { it.kind == TrackKind.VISUAL && it.clips.isNotEmpty() }
         if (visual.isEmpty()) return emptyList()
         val layers = mutableListOf<Layer>()
@@ -49,7 +53,7 @@ object Layers {
         for (track in visual.asReversed()) {
             layers += Layer(LayerRole.CONTENT, track.clips)
             val backdrop = track.clips.filter { it.blurBackground && it.type != ClipType.TEXT && it.fit == FitMode.FIT }
-            if (backdrop.isNotEmpty()) layers += Layer(LayerRole.BACKDROP, backdrop)
+            if (includeBackdrops && backdrop.isNotEmpty()) layers += Layer(LayerRole.BACKDROP, backdrop)
         }
         layers += Layer(
             LayerRole.BACKGROUND,

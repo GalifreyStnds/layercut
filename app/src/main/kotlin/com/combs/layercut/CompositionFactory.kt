@@ -50,9 +50,16 @@ object CompositionFactory {
      * Builds the composition at a canvas whose shorter side is [shortSide] pixels.
      * Pass [exportFps] to cap the frame rate for export. Returns null when there is nothing to play.
      */
-    fun build(context: Context, project: Project, shortSide: Int, exportFps: Int? = null): Composition? {
+    fun build(
+        context: Context,
+        project: Project,
+        shortSide: Int,
+        exportFps: Int? = null,
+        preview: Boolean = false,
+    ): Composition? {
         val (canvasW, canvasH) = project.canvas.pixelSize(shortSide)
-        val layers = Layers.from(project)
+        val layers = Layers.from(project, includeBackdrops = !preview)
+        val proxies = if (preview) ProxyStore(context) else null
         val audioTracks = project.tracks.filter { it.kind == TrackKind.AUDIO && it.clips.isNotEmpty() }
         if (layers.isEmpty() && audioTracks.isEmpty()) return null
 
@@ -68,7 +75,7 @@ object CompositionFactory {
                 clips = layer.clips,
                 totalMs = project.durationMs,
                 isPicture = true,
-                toItem = { toVisualItem(it, layer, text, generated, project, canvasW, shortSide, imageFps) },
+                toItem = { toVisualItem(it, layer, text, generated, project, canvasW, shortSide, imageFps, proxies) },
                 fill = { ms -> imageItem(generated.transparent(), ms, emptyList(), imageFps) },
             )
         } + audioTracks.map { track ->
@@ -127,6 +134,7 @@ object CompositionFactory {
         canvasW: Int,
         shortSide: Int,
         imageFps: Int,
+        proxies: ProxyStore?,
     ): EditedMediaItem {
         val backdrop = layer.role == LayerRole.BACKDROP
         if (layer.role == LayerRole.CLOCK) return imageItem(generated.transparent(), clip.durationMs, emptyList(), imageFps)
@@ -138,7 +146,7 @@ object CompositionFactory {
         return when (clip.type) {
             ClipType.IMAGE -> imageItem(Uri.parse(clip.uri), clip.durationMs, effects, imageFps)
             ClipType.TEXT -> imageItem(text.render(requireNotNull(clip.text), canvasW, shortSide), clip.durationMs, effects, imageFps)
-            ClipType.VIDEO -> mediaItem(clip, effects, removeAudio = backdrop || clip.muted)
+            ClipType.VIDEO -> mediaItem(clip, effects, removeAudio = backdrop || clip.muted, replacement = proxies?.existing(clip.uri))
             ClipType.AUDIO -> error("Audio clips do not belong on picture layers.")
         }
     }
@@ -154,14 +162,19 @@ object CompositionFactory {
             .build()
     }
 
-    private fun mediaItem(clip: Clip, videoEffects: List<Effect>, removeAudio: Boolean): EditedMediaItem {
+    private fun mediaItem(
+        clip: Clip,
+        videoEffects: List<Effect>,
+        removeAudio: Boolean,
+        replacement: Uri? = null,
+    ): EditedMediaItem {
         // Media3 needs the full source length on every item, and a clip end that never passes it.
         val sourceLengthMs = requireNotNull(clip.sourceLengthMs)
         val clipping = MediaItem.ClippingConfiguration.Builder()
             .setStartPositionMs(clip.sourceInMs)
             .setEndPositionMs(minOf(clip.sourceOutMs, sourceLengthMs))
             .build()
-        val item = MediaItem.Builder().setUri(Uri.parse(clip.uri)).setClippingConfiguration(clipping).build()
+        val item = MediaItem.Builder().setUri(replacement ?: Uri.parse(clip.uri)).setClippingConfiguration(clipping).build()
         val builder = EditedMediaItem.Builder(item)
             .setDurationUs(sourceLengthMs * US_PER_MS)
             .setRemoveAudio(removeAudio)

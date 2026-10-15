@@ -1,12 +1,16 @@
 package com.combs.layercut
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.view.SurfaceView
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.transformer.CompositionPlayer
 import androidx.media3.transformer.Composition
+import com.combs.layercut.core.Layer
+import com.combs.layercut.core.Watermark
 
 /**
  * Wraps [CompositionPlayer]. Must be used from the main thread only.
@@ -22,6 +26,12 @@ class PreviewController(
     private var player: CompositionPlayer? = null
     private var surfaceView: SurfaceView? = null
     private var durationMs: Long = 0L
+    private var compositor: LayerCompositor? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private val endScrubbing = Runnable { player?.setScrubbingModeEnabled(false) }
+
+    /** True once a composition is loaded and edits can be applied live. */
+    val isLoaded: Boolean get() = player != null
 
     val positionMs: Long get() = player?.currentPosition ?: 0L
 
@@ -36,6 +46,7 @@ class PreviewController(
     fun load(composition: Composition?, projectDurationMs: Long, startMs: Long, playWhenReady: Boolean) {
         release()
         durationMs = projectDurationMs
+        compositor = composition?.videoCompositorSettings as? LayerCompositor
         if (composition == null) return
         val next = CompositionPlayer.Builder(context)
             .setVideoGraphFactory(CompositorVideoGraphFactory(composition.videoCompositorSettings))
@@ -84,12 +95,35 @@ class PreviewController(
         player?.pause()
     }
 
+    /**
+     * Seeks, and keeps the player in scrubbing mode while seeks keep arriving. Scrubbing mode trades
+     * power for fast frames, so it switches off shortly after the last seek.
+     */
     fun seekTo(ms: Long) {
-        player?.seekTo(ms.coerceIn(0L, durationMs))
+        val current = player ?: return
+        current.setScrubbingModeEnabled(true)
+        current.seekTo(ms.coerceIn(0L, durationMs))
+        handler.removeCallbacks(endScrubbing)
+        handler.postDelayed(endScrubbing, SCRUBBING_IDLE_MS)
+    }
+
+    /**
+     * Applies new positions, sizes, and animations without rebuilding the player. A paused player
+     * re-renders its current frame by seeking to where it already is.
+     */
+    fun updatePlacement(layers: List<Layer>, watermark: Watermark) {
+        val current = player ?: return
+        compositor?.update(layers, watermark)
+        if (!current.isPlaying) current.seekTo(current.currentPosition)
     }
 
     fun release() {
+        handler.removeCallbacks(endScrubbing)
         player?.release()
         player = null
+    }
+
+    private companion object {
+        const val SCRUBBING_IDLE_MS = 300L
     }
 }

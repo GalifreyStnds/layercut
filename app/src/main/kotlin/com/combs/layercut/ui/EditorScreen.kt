@@ -73,12 +73,16 @@ import com.combs.layercut.R
 import com.combs.layercut.core.CanvasAspect
 import com.combs.layercut.core.Clip
 import com.combs.layercut.core.ClipType
+import com.combs.layercut.core.Layers
+import com.combs.layercut.core.Project
+import com.combs.layercut.core.previewKey
 import com.combs.layercut.core.formatTimecode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private const val PREVIEW_SHORT_SIDE = 540
+private const val PREVIEW_FPS = 30
 private const val REBUILD_DEBOUNCE_MS = 250L
 private const val PLAYHEAD_POLL_MS = 33L
 private const val AUDIO_MIME = "audio/*"
@@ -109,13 +113,22 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
     val preview = remember { PreviewController(context, onError = viewModel::reportPreviewFailure) }
     DisposableEffect(Unit) { onDispose { preview.release() } }
 
-    // Rebuild the preview after edits settle. The delay keeps a drag from rebuilding on every frame.
-    LaunchedEffect(state.project) {
+    // Placement edits (position, size, turn, opacity, animation) update the running preview at once.
+    // Anything that changes which media plays rebuilds it after edits settle, so a drag does not
+    // rebuild on every frame.
+    var loadedKey by remember { mutableStateOf<Pair<Project, Int>?>(null) }
+    LaunchedEffect(state.project, state.proxyVersion) {
+        val key = state.project.previewKey() to state.proxyVersion
+        if (loadedKey == key && preview.isLoaded) {
+            preview.updatePlacement(Layers.from(state.project, includeBackdrops = false), state.project.watermark)
+            return@LaunchedEffect
+        }
         delay(REBUILD_DEBOUNCE_MS)
         playheadMs = playheadMs.coerceAtMost(durationMs)
         val composition = withContext(Dispatchers.Default) {
-            CompositionFactory.build(context, state.project, PREVIEW_SHORT_SIDE)
+            CompositionFactory.build(context, state.project, PREVIEW_SHORT_SIDE, exportFps = PREVIEW_FPS, preview = true)
         }
+        loadedKey = key
         preview.load(composition, durationMs, playheadMs, playWhenReady = playing)
     }
 
@@ -267,6 +280,14 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text(
                     stringResource(R.string.importing, state.importing),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Palette.TextSecondary,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                )
+            }
+            if (state.proxiesPending > 0) {
+                Text(
+                    stringResource(R.string.proxy_optimizing, state.proxiesPending),
                     style = MaterialTheme.typography.labelMedium,
                     color = Palette.TextSecondary,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
