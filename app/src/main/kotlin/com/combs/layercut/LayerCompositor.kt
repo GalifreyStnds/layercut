@@ -3,6 +3,7 @@ package com.combs.layercut
 import androidx.media3.common.OverlaySettings
 import androidx.media3.common.VideoCompositorSettings
 import androidx.media3.common.util.Size
+import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.common.util.UnstableApi
 import com.combs.layercut.core.Layer
 import com.combs.layercut.core.Layers
@@ -19,7 +20,7 @@ class LayerCompositor(
     private val layers: List<Layer>,
     private val watermark: Watermark,
 ) : VideoCompositorSettings {
-    private val hidden: OverlaySettings = OverlaySettings.Builder().setAlphaScale(0f).build()
+    private val hidden: OverlaySettings = StaticOverlaySettings.Builder().setAlphaScale(0f).build()
 
     override fun getOutputSize(inputSizes: List<Size>): Size = canvas
 
@@ -27,7 +28,7 @@ class LayerCompositor(
         val layer = layers.getOrNull(inputId) ?: return hidden
         val timeMs = presentationTimeUs / US_PER_MS
         val spot = Layers.placementAt(layer, timeMs, canvas.width, canvas.height, watermark) ?: return hidden
-        return OverlaySettings.Builder()
+        return StaticOverlaySettings.Builder()
             .setBackgroundFrameAnchor(spot.x, spot.y)
             .setScale(spot.scale, spot.scale)
             // Media3 rotates counterclockwise. The editor stores clockwise degrees.
