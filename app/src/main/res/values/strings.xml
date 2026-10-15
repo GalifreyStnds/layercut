@@ -15,6 +15,7 @@
     <string name="projects">Projects</string>
     <string name="open">Open</string>
     <string name="export">Export</string>
+    <string name="importing">Importing %1$d. Large videos take a moment.</string>
     <string name="export_title_running">Exporting video</string>
     <string name="export_progress">%1$d percent. Keep the app open.</string>
     <string name="export_title_done">Saved to your gallery</string>
