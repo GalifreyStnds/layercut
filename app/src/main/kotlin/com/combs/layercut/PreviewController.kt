@@ -6,7 +6,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.transformer.CompositionPlayer
-import com.combs.layercut.core.Project
+import androidx.media3.transformer.Composition
 
 /**
  * Wraps [CompositionPlayer]. Must be used from the main thread only.
@@ -32,11 +32,11 @@ class PreviewController(
         player?.setVideoSurfaceView(view)
     }
 
-    /** Replaces the player with one built from [project], parked at [startMs]. */
-    fun load(project: Project, startMs: Long, playWhenReady: Boolean) {
+    /** Replaces the player with one playing [composition], parked at [startMs]. A null composition just clears it. */
+    fun load(composition: Composition?, projectDurationMs: Long, startMs: Long, playWhenReady: Boolean) {
         release()
-        durationMs = project.durationMs
-        val composition = CompositionFactory.build(project) ?: return
+        durationMs = projectDurationMs
+        if (composition == null) return
         val next = CompositionPlayer.Builder(context).build()
         next.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {

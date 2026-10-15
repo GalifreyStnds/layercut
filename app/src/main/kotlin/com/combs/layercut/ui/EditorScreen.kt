@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
@@ -47,13 +48,18 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.util.UnstableApi
+import com.combs.layercut.CompositionFactory
 import com.combs.layercut.EditorViewModel
 import com.combs.layercut.PreviewController
 import com.combs.layercut.R
+import com.combs.layercut.core.CanvasAspect
 import com.combs.layercut.core.formatTimecode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
-private const val PREVIEW_ASPECT = 16f / 9f
+private const val PREVIEW_SHORT_SIDE = 540
+private val PREVIEW_MAX_HEIGHT = 280.dp
 private const val REBUILD_DEBOUNCE_MS = 250L
 private const val PLAYHEAD_POLL_MS = 33L
 private val VISUAL_MIME_TYPES = arrayOf("video/*", "image/*")
@@ -77,7 +83,10 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
     LaunchedEffect(state.project) {
         delay(REBUILD_DEBOUNCE_MS)
         playheadMs = playheadMs.coerceAtMost(durationMs)
-        preview.load(state.project, playheadMs, playWhenReady = playing)
+        val composition = withContext(Dispatchers.Default) {
+            CompositionFactory.build(context, state.project, PREVIEW_SHORT_SIDE)
+        }
+        preview.load(composition, durationMs, playheadMs, playWhenReady = playing)
     }
 
     LaunchedEffect(playing) {
@@ -144,7 +153,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            PreviewSurface(preview, isEmpty = durationMs == 0L)
+            PreviewSurface(preview, state.project.canvas, isEmpty = durationMs == 0L)
 
             TransportBar(
                 playing = playing,
@@ -179,19 +188,20 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
 
 @OptIn(UnstableApi::class)
 @Composable
-private fun PreviewSurface(preview: PreviewController, isEmpty: Boolean) {
+private fun PreviewSurface(preview: PreviewController, canvas: CanvasAspect, isEmpty: Boolean) {
     val description = stringResource(R.string.preview_description)
     Box(
         Modifier
             .fillMaxWidth()
-            .aspectRatio(PREVIEW_ASPECT)
-            .background(Color.Black),
+            .height(PREVIEW_MAX_HEIGHT)
+            .background(Color.DarkGray),
         contentAlignment = Alignment.Center,
     ) {
         AndroidView(
             factory = { ctx -> SurfaceView(ctx).also(preview::attach) },
             modifier = Modifier
-                .fillMaxSize()
+                .aspectRatio(canvas.widthRatio.toFloat() / canvas.heightRatio)
+                .background(Color.Black)
                 .semantics { contentDescription = description },
         )
         if (isEmpty) {

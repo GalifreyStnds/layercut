@@ -1,0 +1,42 @@
+package com.combs.layercut
+
+import androidx.media3.common.util.Size
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.OverlaySettings
+import androidx.media3.effect.VideoCompositorSettings
+import com.combs.layercut.core.Layer
+import com.combs.layercut.core.Layers
+import com.combs.layercut.core.Watermark
+
+/**
+ * Places each layer on the canvas. Compositor input N is layer N from [Layers.from], so the media
+ * built in [CompositionFactory] and the placement here always agree. Where a layer has no clip the
+ * input is fully transparent, which hides the black frames Media3 produces for gaps.
+ */
+@UnstableApi
+class LayerCompositor(
+    private val canvas: Size,
+    private val layers: List<Layer>,
+    private val watermark: Watermark,
+) : VideoCompositorSettings {
+    private val hidden: OverlaySettings = OverlaySettings.Builder().setAlphaScale(0f).build()
+
+    override fun getOutputSize(inputSizes: List<Size>): Size = canvas
+
+    override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings {
+        val layer = layers.getOrNull(inputId) ?: return hidden
+        val timeMs = presentationTimeUs / US_PER_MS
+        val spot = Layers.placementAt(layer, timeMs, canvas.width, canvas.height, watermark) ?: return hidden
+        return OverlaySettings.Builder()
+            .setBackgroundFrameAnchor(spot.x, spot.y)
+            .setScale(spot.scale, spot.scale)
+            // Media3 rotates counterclockwise. The editor stores clockwise degrees.
+            .setRotationDegrees(-spot.rotationDeg)
+            .setAlphaScale(spot.alpha)
+            .build()
+    }
+
+    private companion object {
+        const val US_PER_MS = 1_000L
+    }
+}

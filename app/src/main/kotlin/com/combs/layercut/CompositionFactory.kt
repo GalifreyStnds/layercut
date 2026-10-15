@@ -1,81 +1,163 @@
 package com.combs.layercut
 
+import android.content.Context
 import android.net.Uri
+import androidx.media3.common.C
+import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.SpeedProvider
+import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.Brightness
+import androidx.media3.effect.Contrast
+import androidx.media3.effect.Crop
+import androidx.media3.effect.FrameDropEffect
+import androidx.media3.effect.GaussianBlur
+import androidx.media3.effect.HslAdjustment
+import androidx.media3.effect.RgbMatrix
+import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.Effects
 import com.combs.layercut.core.Clip
 import com.combs.layercut.core.ClipType
+import com.combs.layercut.core.FilterMatrices
+import com.combs.layercut.core.Layer
+import com.combs.layercut.core.LayerRole
+import com.combs.layercut.core.Layers
 import com.combs.layercut.core.Project
-import com.combs.layercut.core.Track
 import com.combs.layercut.core.TrackKind
 
 /**
  * Turns a [Project] into a Media3 [Composition]. The same Composition feeds the preview player
- * and, in Stage 2, the exporter, so what you see is what gets rendered.
+ * and the exporter, so what you see is what gets rendered. Only the canvas resolution differs.
  *
- * Each track becomes one sequence. Empty space before and between clips becomes a gap.
+ * Every layer becomes one sequence, top layer first. Audio tracks follow the picture layers.
+ * Empty space before and between clips becomes a gap. Positions, scaling, animations, and the
+ * watermark are applied by [LayerCompositor].
  */
 @UnstableApi
 object CompositionFactory {
     private const val US_PER_MS = 1_000L
     private const val IMAGE_FRAME_RATE = 30
+    private const val DEGREES_PER_TURN = 90f
+    private const val PERCENT = 100f
+    private const val BACKDROP_BLUR_SIGMA = 24f
 
     /**
-     * Sequence order decides which layer draws on top. This flag is the single place to flip it.
-     * VERIFY ON DEVICE: put a small image on layer 2 over a video on layer 1 and confirm the image is on top.
+     * Builds the composition at a canvas whose shorter side is [shortSide] pixels.
+     * Pass [exportFps] to cap the frame rate for export. Returns null when there is nothing to play.
      */
-    private const val FIRST_SEQUENCE_IS_BOTTOM = true
+    fun build(context: Context, project: Project, shortSide: Int, exportFps: Int? = null): Composition? {
+        val (canvasW, canvasH) = project.canvas.pixelSize(shortSide)
+        val layers = Layers.from(project)
+        val audioTracks = project.tracks.filter { it.kind == TrackKind.AUDIO && it.clips.isNotEmpty() }
+        if (layers.isEmpty() && audioTracks.isEmpty()) return null
 
-    /** Returns null when there is nothing to play. */
-    fun build(project: Project): Composition? {
-        val visual = project.tracks.filter { it.kind == TrackKind.VISUAL && it.clips.isNotEmpty() }
-        val audio = project.tracks.filter { it.kind == TrackKind.AUDIO && it.clips.isNotEmpty() }
-        val orderedVisual = if (FIRST_SEQUENCE_IS_BOTTOM) visual else visual.asReversed()
-        val sequences = (orderedVisual + audio).map(::buildSequence)
-        if (sequences.isEmpty()) return null
+        val text = TextRenderer(context)
+        val sequences = layers.map { layer -> buildSequence(layer.clips) { toVisualItem(it, layer, text, canvasW, shortSide) } } +
+            audioTracks.map { track -> buildSequence(track.clips, ::toAudioItem) }
+
         // Video clips carry their own sound, and image or gap stretches need silence to stay in sync.
         // Forcing an audio track makes Media3 generate that silence. The API is deprecated in newer
         // Media3 releases in favor of track-typed sequences. Move to those when the project upgrades.
-        val hasSound = (visual + audio).any { track -> track.clips.any { it.type != ClipType.IMAGE } }
+        val hasSound = project.tracks.any { track ->
+            track.clips.any { it.type == ClipType.AUDIO || (it.type == ClipType.VIDEO && !it.muted) }
+        }
+        val frameRateEffects = exportFps?.let { listOf<Effect>(FrameDropEffect.createDefaultFrameDropEffect(it.toFloat())) }.orEmpty()
         @Suppress("DEPRECATION")
-        return Composition.Builder(sequences).experimentalSetForceAudioTrack(hasSound).build()
+        return Composition.Builder(sequences)
+            .setVideoCompositorSettings(LayerCompositor(Size(canvasW, canvasH), layers, project.watermark))
+            .setEffects(Effects(emptyList(), frameRateEffects))
+            .experimentalSetForceAudioTrack(hasSound)
+            .build()
     }
 
-    private fun buildSequence(track: Track): EditedMediaItemSequence {
+    private fun buildSequence(clips: List<Clip>, toItem: (Clip) -> EditedMediaItem): EditedMediaItemSequence {
         val builder = EditedMediaItemSequence.Builder()
         var cursorMs = 0L
-        // Text clips are drawn by the compositor in a later increment, so they are skipped here.
-        for (clip in track.clips.filter { it.type != ClipType.TEXT }) {
+        for (clip in clips.sortedBy { it.timelineStartMs }) {
             val gapMs = clip.timelineStartMs - cursorMs
             if (gapMs > 0) builder.addGap(gapMs * US_PER_MS)
-            builder.addItem(toEditedItem(clip))
+            builder.addItem(toItem(clip))
             cursorMs = clip.timelineEndMs
         }
         return builder.build()
     }
 
-    private fun toEditedItem(clip: Clip): EditedMediaItem {
-        val uri = Uri.parse(clip.uri)
+    private fun toVisualItem(clip: Clip, layer: Layer, text: TextRenderer, canvasW: Int, shortSide: Int): EditedMediaItem {
+        val backdrop = layer.role == LayerRole.BACKDROP
+        val effects = if (layer.role == LayerRole.WATERMARK) emptyList() else videoEffects(clip, backdrop)
         return when (clip.type) {
-            ClipType.IMAGE -> {
-                val item = MediaItem.Builder().setUri(uri).setImageDurationMs(clip.durationMs).build()
-                EditedMediaItem.Builder(item)
-                    .setDurationUs(clip.durationMs * US_PER_MS)
-                    .setFrameRate(IMAGE_FRAME_RATE)
-                    .build()
-            }
-            ClipType.TEXT -> throw IllegalStateException("Text clips are not built as media items.")
-            ClipType.VIDEO, ClipType.AUDIO -> {
-                val clipping = MediaItem.ClippingConfiguration.Builder()
-                    .setStartPositionMs(clip.sourceInMs)
-                    .setEndPositionMs(clip.sourceOutMs)
-                    .build()
-                val item = MediaItem.Builder().setUri(uri).setClippingConfiguration(clipping).build()
-                EditedMediaItem.Builder(item).build()
-            }
+            ClipType.IMAGE -> imageItem(Uri.parse(clip.uri), clip.durationMs, effects)
+            ClipType.TEXT -> imageItem(text.render(requireNotNull(clip.text), canvasW, shortSide), clip.durationMs, effects)
+            ClipType.VIDEO -> mediaItem(clip, effects, removeAudio = backdrop || clip.muted)
+            ClipType.AUDIO -> error("Audio clips do not belong on picture layers.")
         }
+    }
+
+    private fun toAudioItem(clip: Clip): EditedMediaItem = mediaItem(clip, emptyList(), removeAudio = false)
+
+    private fun imageItem(uri: Uri, durationMs: Long, effects: List<Effect>): EditedMediaItem {
+        val item = MediaItem.Builder().setUri(uri).setImageDurationMs(durationMs).build()
+        return EditedMediaItem.Builder(item)
+            .setDurationUs(durationMs * US_PER_MS)
+            .setFrameRate(IMAGE_FRAME_RATE)
+            .setEffects(Effects(emptyList(), effects))
+            .build()
+    }
+
+    private fun mediaItem(clip: Clip, videoEffects: List<Effect>, removeAudio: Boolean): EditedMediaItem {
+        val clipping = MediaItem.ClippingConfiguration.Builder()
+            .setStartPositionMs(clip.sourceInMs)
+            .setEndPositionMs(clip.sourceOutMs)
+            .build()
+        val item = MediaItem.Builder().setUri(Uri.parse(clip.uri)).setClippingConfiguration(clipping).build()
+        val builder = EditedMediaItem.Builder(item)
+            .setRemoveAudio(removeAudio)
+            .setEffects(Effects(audioProcessors(clip), videoEffects))
+        if (clip.speed != 1f) builder.setSpeed(constantSpeed(clip.speed))
+        return builder.build()
+    }
+
+    private fun audioProcessors(clip: Clip): List<AudioProcessor> {
+        val volume = if (clip.muted) 0f else clip.volume
+        val needsGain = volume != 1f || clip.fadeInMs > 0 || clip.fadeOutMs > 0
+        if (!needsGain) return emptyList()
+        return listOf(
+            GainAudioProcessor(volume, clip.fadeInMs * US_PER_MS, clip.fadeOutMs * US_PER_MS, clip.durationMs * US_PER_MS),
+        )
+    }
+
+    private fun videoEffects(clip: Clip, backdrop: Boolean): List<Effect> {
+        val effects = mutableListOf<Effect>()
+        val crop = clip.crop
+        if (!crop.isNone) {
+            effects += Crop(-1f + 2f * crop.left, 1f - 2f * crop.right, -1f + 2f * crop.bottom, 1f - 2f * crop.top)
+        }
+        if (clip.quarterTurns != 0 || clip.flipH || clip.flipV) {
+            effects += ScaleAndRotateTransformation.Builder()
+                // The editor turns clockwise. Media3 rotates counterclockwise.
+                .setRotationDegrees(-DEGREES_PER_TURN * clip.quarterTurns)
+                .setScale(if (clip.flipH) -1f else 1f, if (clip.flipV) -1f else 1f)
+                .build()
+        }
+        FilterMatrices.forPreset(clip.filter)?.let { matrix -> effects += RgbMatrix { _, _ -> matrix } }
+        val adjust = clip.adjustments
+        if (adjust.brightness != 0f) effects += Brightness(adjust.brightness)
+        if (adjust.contrast != 0f) effects += Contrast(adjust.contrast)
+        if (adjust.saturation != 0f) {
+            effects += HslAdjustment.Builder().adjustSaturation(adjust.saturation * PERCENT).build()
+        }
+        if (backdrop) effects += GaussianBlur(BACKDROP_BLUR_SIGMA)
+        return effects
+    }
+
+    private fun constantSpeed(speed: Float): SpeedProvider = object : SpeedProvider {
+        override fun getSpeed(timeUs: Long): Float = speed
+
+        override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
     }
 }
