@@ -57,10 +57,15 @@ object CompositionFactory {
         if (layers.isEmpty() && audioTracks.isEmpty()) return null
 
         val text = TextRenderer(context)
+        val generated = GeneratedImages(context)
         // Image layers can drive the output frame rate, so they match the export rate.
         val imageFps = maxOf(DEFAULT_FRAME_RATE, exportFps ?: DEFAULT_FRAME_RATE)
-        val sequences = layers.map { layer -> buildSequence(layer.clips) { toVisualItem(it, layer, text, canvasW, shortSide, imageFps) } } +
-            audioTracks.map { track -> buildSequence(track.clips, ::toAudioItem) }
+        // Every picture layer lasts the full project, so no input ends early and freezes on its last frame.
+        val sequences = layers.map { layer ->
+            buildSequence(layer.clips, project.durationMs) {
+                toVisualItem(it, layer, text, generated, project, canvasW, shortSide, imageFps)
+            }
+        } + audioTracks.map { track -> buildSequence(track.clips, 0L, ::toAudioItem) }
 
         // Video clips carry their own sound, and image or gap stretches need silence to stay in sync.
         // Forcing an audio track makes Media3 generate that silence. The API is deprecated in newer
@@ -77,7 +82,7 @@ object CompositionFactory {
             .build()
     }
 
-    private fun buildSequence(clips: List<Clip>, toItem: (Clip) -> EditedMediaItem): EditedMediaItemSequence {
+    private fun buildSequence(clips: List<Clip>, totalMs: Long, toItem: (Clip) -> EditedMediaItem): EditedMediaItemSequence {
         val builder = EditedMediaItemSequence.Builder()
         var cursorMs = 0L
         for (clip in clips.sortedBy { it.timelineStartMs }) {
@@ -86,6 +91,7 @@ object CompositionFactory {
             builder.addItem(toItem(clip))
             cursorMs = clip.timelineEndMs
         }
+        if (totalMs > cursorMs) builder.addGap((totalMs - cursorMs) * US_PER_MS)
         return builder.build()
     }
 
@@ -93,11 +99,18 @@ object CompositionFactory {
         clip: Clip,
         layer: Layer,
         text: TextRenderer,
+        generated: GeneratedImages,
+        project: Project,
         canvasW: Int,
         shortSide: Int,
         imageFps: Int,
     ): EditedMediaItem {
         val backdrop = layer.role == LayerRole.BACKDROP
+        if (layer.role == LayerRole.CLOCK) return imageItem(generated.transparent(), clip.durationMs, emptyList(), imageFps)
+        if (layer.role == LayerRole.BACKGROUND) {
+            val uri = generated.solid(clip.widthPx, clip.heightPx, project.backgroundArgb)
+            return imageItem(uri, clip.durationMs, emptyList(), imageFps)
+        }
         val effects = if (layer.role == LayerRole.WATERMARK) emptyList() else videoEffects(clip, backdrop)
         return when (clip.type) {
             ClipType.IMAGE -> imageItem(Uri.parse(clip.uri), clip.durationMs, effects, imageFps)

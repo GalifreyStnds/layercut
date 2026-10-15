@@ -37,7 +37,9 @@ class PreviewController(
         release()
         durationMs = projectDurationMs
         if (composition == null) return
-        val next = CompositionPlayer.Builder(context).build()
+        val next = CompositionPlayer.Builder(context)
+            .setVideoGraphFactory(CompositorVideoGraphFactory(composition.videoCompositorSettings))
+            .build()
         next.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 AppLog.error("preview_error", error, fields = arrayOf("code" to error.errorCodeName))
