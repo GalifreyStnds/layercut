@@ -73,12 +73,14 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.util.UnstableApi
 import com.combs.layercut.CompositionFactory
 import com.combs.layercut.EditorViewModel
+import com.combs.layercut.PreviewAudioEngine
 import com.combs.layercut.PreviewController
 import com.combs.layercut.R
 import com.combs.layercut.core.CanvasAspect
 import com.combs.layercut.core.Clip
 import com.combs.layercut.core.ClipType
 import com.combs.layercut.core.Ripple
+import com.combs.layercut.core.TrackKind
 import com.combs.layercut.core.Layers
 import com.combs.layercut.core.Project
 import com.combs.layercut.core.previewKey
@@ -131,7 +133,13 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
             onReady = { rebuilding = false },
         )
     }
-    DisposableEffect(Unit) { onDispose { preview.release() } }
+    val audio = remember { PreviewAudioEngine(context) }
+    DisposableEffect(Unit) { onDispose { preview.release(); audio.release() } }
+    // With no pictures the sound stays inside the preview composition, so the separate engine stays idle.
+    val separateAudio = state.project.tracks.any { it.kind == TrackKind.VISUAL && it.clips.isNotEmpty() }
+    LaunchedEffect(state.project, separateAudio) {
+        if (separateAudio) audio.setProject(state.project) else audio.release()
+    }
 
     // Placement edits (position, size, turn, opacity, animation) update the running preview at once.
     // Anything that changes which media plays rebuilds it after edits settle, so a drag does not
@@ -172,8 +180,11 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         while (playing) {
             playheadMs = preview.positionMs
             if (playheadMs >= durationMs) playing = false
+            // The sound follows the picture, and waits whenever the picture stalls.
+            if (separateAudio) audio.tick(playheadMs, playing && preview.isPlaying)
             delay(PLAYHEAD_POLL_MS)
         }
+        audio.pauseAll()
     }
 
 
@@ -226,6 +237,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
     val seek: (Long) -> Unit = { ms ->
         playheadMs = ms.coerceIn(0L, durationMs)
         preview.seekTo(playheadMs)
+        if (separateAudio) audio.tick(playheadMs, playing = false)
     }
 
     val timelineActions = TimelineActions(

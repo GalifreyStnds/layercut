@@ -9,6 +9,18 @@ object ClipMath {
     private const val SLIDE_DISTANCE = 2f
     private const val ZOOM_START = 0.5f
 
+    /**
+     * Sound level at [timeMs] on the timeline after volume, mute and fades. Zero outside the clip.
+     * May exceed 1 when the clip is boosted.
+     */
+    fun audioGain(clip: Clip, timelineMs: Long): Float {
+        if (clip.muted || timelineMs < clip.timelineStartMs || timelineMs >= clip.timelineEndMs) return 0f
+        val elapsed = timelineMs - clip.timelineStartMs
+        val fadeIn = if (clip.fadeInMs > 0) (elapsed.toFloat() / clip.fadeInMs).coerceIn(0f, 1f) else 1f
+        val fadeOut = if (clip.fadeOutMs > 0) ((clip.durationMs - elapsed).toFloat() / clip.fadeOutMs).coerceIn(0f, 1f) else 1f
+        return clip.volume * fadeIn * fadeOut
+    }
+
     /** The clip's transform at [timeMs] (clip-relative), from keyframes when present. */
     fun sample(clip: Clip, timeMs: Long): Transform {
         val frames = clip.keyframes

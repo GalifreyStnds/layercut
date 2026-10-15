@@ -121,4 +121,34 @@ class ClipMathTest {
         )
         assertEquals(0.25f, ClipMath.effective(c, 500).opacity, eps)
     }
+
+    // Audio gain
+
+    private fun sound(volume: Float = 1f, fadeIn: Long = 0, fadeOut: Long = 0, muted: Boolean = false) =
+        Clip("s", "content://s", ClipType.AUDIO, 1_000, 0, 4_000, 4_000, volume = volume, fadeInMs = fadeIn, fadeOutMs = fadeOut, muted = muted)
+
+    @Test
+    fun gainIsZeroOutsideClip() {
+        assertEquals(0f, ClipMath.audioGain(sound(), 999), eps)
+        assertEquals(0f, ClipMath.audioGain(sound(), 5_000), eps)
+    }
+
+    @Test
+    fun gainIsVolumeInsideClip() = assertEquals(0.5f, ClipMath.audioGain(sound(volume = 0.5f), 3_000), eps)
+
+    @Test
+    fun gainRampsDuringFadeIn() {
+        assertEquals(0f, ClipMath.audioGain(sound(fadeIn = 1_000), 1_000), eps)
+        assertEquals(0.5f, ClipMath.audioGain(sound(fadeIn = 1_000), 1_500), eps)
+        assertEquals(1f, ClipMath.audioGain(sound(fadeIn = 1_000), 2_500), eps)
+    }
+
+    @Test
+    fun gainRampsDuringFadeOut() {
+        assertEquals(1f, ClipMath.audioGain(sound(fadeOut = 1_000), 3_500), eps)
+        assertEquals(0.5f, ClipMath.audioGain(sound(fadeOut = 1_000), 4_500), eps)
+    }
+
+    @Test
+    fun mutedClipIsSilent() = assertEquals(0f, ClipMath.audioGain(sound(muted = true), 3_000), eps)
 }

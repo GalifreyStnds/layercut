@@ -60,7 +60,10 @@ object CompositionFactory {
         val (canvasW, canvasH) = project.canvas.pixelSize(shortSide)
         val layers = Layers.from(project, includeBackdrops = !preview)
         val proxies = if (preview) ProxyStore(context) else null
-        val audioTracks = project.tracks.filter { it.kind == TrackKind.AUDIO && it.clips.isNotEmpty() }
+        // The preview plays sound through PreviewAudioEngine, so its picture composition carries none.
+        // A project with no pictures has no clock to follow, so it keeps its sound in the composition.
+        val videoOnly = preview && layers.isNotEmpty()
+        val audioTracks = if (videoOnly) emptyList() else project.tracks.filter { it.kind == TrackKind.AUDIO && it.clips.isNotEmpty() }
         if (layers.isEmpty() && audioTracks.isEmpty()) return null
 
         val text = TextRenderer(context)
@@ -75,17 +78,18 @@ object CompositionFactory {
                 clips = layer.clips,
                 totalMs = project.durationMs,
                 isPicture = true,
-                toItem = { toVisualItem(it, layer, text, generated, project, canvasW, shortSide, imageFps, proxies) },
+                withAudio = !videoOnly,
+                toItem = { toVisualItem(it, layer, text, generated, project, canvasW, shortSide, imageFps, proxies, videoOnly) },
                 fill = { ms -> imageItem(generated.transparent(), ms, emptyList(), imageFps) },
             )
         } + audioTracks.map { track ->
-            buildSequence(track.clips, 0L, isPicture = false, toItem = ::toAudioItem, fill = null)
+            buildSequence(track.clips, 0L, isPicture = false, withAudio = true, toItem = ::toAudioItem, fill = null)
         }
 
         // Video clips carry their own sound, and image or gap stretches need silence to stay in sync.
         // Forcing an audio track makes Media3 generate that silence. The API is deprecated in newer
         // Media3 releases in favor of track-typed sequences. Move to those when the project upgrades.
-        val hasSound = project.tracks.any { track ->
+        val hasSound = !videoOnly && project.tracks.any { track ->
             track.clips.any { it.type == ClipType.AUDIO || (it.type == ClipType.VIDEO && !it.muted) }
         }
         val frameRateEffects = exportFps?.let { listOf<Effect>(FrameDropEffect.createDefaultFrameDropEffect(it.toFloat())) }.orEmpty()
@@ -101,6 +105,7 @@ object CompositionFactory {
         clips: List<Clip>,
         totalMs: Long,
         isPicture: Boolean,
+        withAudio: Boolean,
         toItem: (Clip) -> EditedMediaItem,
         fill: ((Long) -> EditedMediaItem)?,
     ): EditedMediaItemSequence {
@@ -110,7 +115,7 @@ object CompositionFactory {
         @Suppress("DEPRECATION")
         val builder = EditedMediaItemSequence.Builder()
             .experimentalSetForceVideoTrack(isPicture)
-            .experimentalSetForceAudioTrack(true)
+            .experimentalSetForceAudioTrack(withAudio)
         fun pad(ms: Long) {
             if (ms <= 0) return
             if (fill != null) builder.addItem(fill(ms)) else builder.addGap(ms * US_PER_MS)
@@ -135,6 +140,7 @@ object CompositionFactory {
         shortSide: Int,
         imageFps: Int,
         proxies: ProxyStore?,
+        muteAll: Boolean,
     ): EditedMediaItem {
         val backdrop = layer.role == LayerRole.BACKDROP
         if (layer.role == LayerRole.CLOCK) return imageItem(generated.transparent(), clip.durationMs, emptyList(), imageFps)
@@ -146,7 +152,7 @@ object CompositionFactory {
         return when (clip.type) {
             ClipType.IMAGE -> imageItem(Uri.parse(clip.uri), clip.durationMs, effects, imageFps)
             ClipType.TEXT -> imageItem(text.render(requireNotNull(clip.text), canvasW, shortSide), clip.durationMs, effects, imageFps)
-            ClipType.VIDEO -> mediaItem(clip, effects, removeAudio = backdrop || clip.muted, replacement = proxies?.existing(clip.uri))
+            ClipType.VIDEO -> mediaItem(clip, effects, removeAudio = backdrop || clip.muted || muteAll, replacement = proxies?.existing(clip.uri))
             ClipType.AUDIO -> error("Audio clips do not belong on picture layers.")
         }
     }
