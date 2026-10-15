@@ -51,6 +51,7 @@
 
     <string name="layer_label">Layer %1$d</string>
     <string name="audio_label">Audio</string>
+    <string name="audio_layer_label">Audio %1$d</string>
     <string name="active_track_selected">%1$s, active. New media goes here.</string>
     <string name="active_track_select">%1$s. Tap to make active.</string>
 

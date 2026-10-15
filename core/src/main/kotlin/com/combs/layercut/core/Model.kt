@@ -221,6 +221,13 @@ data class Project(
 ) {
     val durationMs: Long get() = tracks.maxOfOrNull { it.endMs } ?: 0L
 
+    /** Adds any standard track a project saved by an older version lacks. Existing tracks and clips are untouched. */
+    fun withStandardTracks(): Project {
+        val have = tracks.map { it.id }.toSet()
+        val missing = empty().tracks.filter { it.id !in have }
+        return if (missing.isEmpty()) this else copy(tracks = tracks + missing)
+    }
+
     fun findClip(clipId: String): Pair<Track, Clip>? {
         for (track in tracks) {
             val clip = track.clips.firstOrNull { it.id == clipId }
@@ -231,12 +238,12 @@ data class Project(
 
     companion object {
         const val VISUAL_TRACK_COUNT = 3
-        const val AUDIO_TRACK_COUNT = 1
+        const val AUDIO_TRACK_COUNT = 3
         const val SCHEMA_VERSION = 1
         const val DEFAULT_NAME = "Untitled"
         const val BLACK_ARGB = 0xFF000000.toInt()
 
-        /** An empty project: 3 visual layers (base first) and 1 audio track. */
+        /** An empty project: 3 visual layers (base first) and 3 audio layers. */
         fun empty(): Project {
             val visual = (0 until VISUAL_TRACK_COUNT).map { Track("v$it", TrackKind.VISUAL) }
             val audio = (0 until AUDIO_TRACK_COUNT).map { Track("a$it", TrackKind.AUDIO) }

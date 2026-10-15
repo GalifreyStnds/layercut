@@ -27,11 +27,11 @@ class TimelineTest {
     // Empty project
 
     @Test
-    fun emptyProjectHasThreeVisualTracksAndOneAudioTrack() {
+    fun emptyProjectHasThreeVisualTracksAndThreeAudioTracks() {
         val project = Project.empty()
-        assertEquals(listOf("v0", "v1", "v2", "a0"), project.tracks.map { it.id })
+        assertEquals(listOf("v0", "v1", "v2", "a0", "a1", "a2"), project.tracks.map { it.id })
         assertEquals(3, project.tracks.count { it.kind == TrackKind.VISUAL })
-        assertEquals(1, project.tracks.count { it.kind == TrackKind.AUDIO })
+        assertEquals(3, project.tracks.count { it.kind == TrackKind.AUDIO })
         assertEquals(0L, project.durationMs)
     }
 
@@ -312,5 +312,14 @@ class TimelineTest {
         assertFailsWith<IllegalArgumentException> { Clip("x", "u", ClipType.VIDEO, 0, 0, 100, null) }
         assertFailsWith<IllegalArgumentException> { Clip("x", "u", ClipType.IMAGE, 0, 0, 100, 500) }
         assertFailsWith<IllegalArgumentException> { Clip("x", "u", ClipType.IMAGE, -1, 0, 100, null) }
+    }
+
+    @Test
+    fun oldProjectGainsMissingAudioTracksAndKeepsClips() {
+        val old = Timeline.addClip(Project(listOf(Track("v0", TrackKind.VISUAL), Track("a0", TrackKind.AUDIO))), "a0", audio("m"))
+        val upgraded = old.withStandardTracks()
+        assertEquals(listOf("v0", "a0", "v1", "v2", "a1", "a2"), upgraded.tracks.map { it.id })
+        assertEquals(1, clipsOn(upgraded, "a0").size)
+        assertEquals(upgraded, upgraded.withStandardTracks())
     }
 }

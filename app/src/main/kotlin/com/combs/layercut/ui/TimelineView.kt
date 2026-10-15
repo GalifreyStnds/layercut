@@ -167,8 +167,9 @@ private fun TimelineBody(
     val density = LocalDensity.current.density
     val scroll = rememberScrollState()
     val contentWidth = msToDp(project.durationMs, dps)
-    // Top layer first, so the stack reads like the picture. Audio sits at the bottom.
-    val rows = project.tracks.withIndex().sortedByDescending { it.index }.map { it.value }
+    // Top picture layer first, so the stack reads like the picture. Audio layers sit below, in order.
+    val rows = project.tracks.filter { it.kind == TrackKind.VISUAL }.asReversed() +
+        project.tracks.filter { it.kind == TrackKind.AUDIO }
     val latestSeek by rememberUpdatedState(actions.onSeek)
     // The scroll position this code last set itself. Scroll changes that match it are not the user's.
     val selfScrollPx = remember { intArrayOf(NO_SCROLL) }
@@ -340,7 +341,7 @@ private fun BoxScope.SnapGuideLine() {
 @Composable
 private fun trackName(project: Project, track: Track): String =
     if (track.kind == TrackKind.AUDIO) {
-        stringResource(R.string.audio_label)
+        stringResource(R.string.audio_layer_label, project.tracks.filter { it.kind == TrackKind.AUDIO }.indexOf(track) + 1)
     } else {
         stringResource(R.string.layer_label, project.tracks.filter { it.kind == TrackKind.VISUAL }.indexOf(track) + 1)
     }

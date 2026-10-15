@@ -126,7 +126,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             }
             undoStack.clear()
             _state.update {
-                it.copy(project = loaded, inEditor = true, selectedClipId = null, activeTrackId = EditorUiState.BASE_TRACK_ID)
+                it.copy(project = loaded.withStandardTracks(), inEditor = true, selectedClipId = null, activeTrackId = EditorUiState.BASE_TRACK_ID)
             }
             ensureProxies()
         }
@@ -335,8 +335,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
             val clip = Clip(newId(), Uri.fromFile(file).toString(), ClipType.AUDIO, 0, 0, length, length)
-            val audioTrack = _state.value.project.tracks.first { it.kind == TrackKind.AUDIO }
-            placeOn(audioTrack.id, clip, voiceStartMs)
+            placeOn(audioTargetTrack(voiceStartMs, length), clip, voiceStartMs)
         }
     }
 
@@ -537,8 +536,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
             val clip = Clip(newId(), uri.toString(), ClipType.AUDIO, 0, 0, length, length)
-            val audioTrack = _state.value.project.tracks.first { it.kind == TrackKind.AUDIO }
-            placeOn(audioTrack.id, clip, playheadMs)
+            placeOn(audioTargetTrack(playheadMs, length), clip, playheadMs)
             AppLog.info("import_finished", requestId, "failed" to 0)
         }
     }
@@ -593,6 +591,18 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             target.delete()
             null
         }
+    }
+
+    /**
+     * Which audio layer new sound lands on: the selected one, else the first layer with room at [startMs],
+     * so a voiceover over music goes to its own layer instead of being pushed to the end.
+     */
+    private fun audioTargetTrack(startMs: Long, lengthMs: Long): String {
+        val state = _state.value
+        val audioTracks = state.project.tracks.filter { it.kind == TrackKind.AUDIO }
+        state.activeTrackId.takeIf { id -> audioTracks.any { it.id == id } }?.let { return it }
+        val free = audioTracks.firstOrNull { Timeline.findFreeStart(it, startMs, lengthMs) == startMs }
+        return (free ?: audioTracks.first()).id
     }
 
     private fun placeOnActiveTrack(clip: Clip, playheadMs: Long) {
