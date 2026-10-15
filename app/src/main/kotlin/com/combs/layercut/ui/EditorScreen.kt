@@ -1,8 +1,8 @@
 package com.combs.layercut.ui
 
 import android.view.SurfaceView
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -41,6 +41,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.util.UnstableApi
@@ -53,7 +56,7 @@ import kotlinx.coroutines.delay
 private const val PREVIEW_ASPECT = 16f / 9f
 private const val REBUILD_DEBOUNCE_MS = 250L
 private const val PLAYHEAD_POLL_MS = 33L
-private const val MAX_PICK_ITEMS = 10
+private val VISUAL_MIME_TYPES = arrayOf("video/*", "image/*")
 private const val AUDIO_MIME = "audio/*"
 
 @OptIn(UnstableApi::class)
@@ -85,6 +88,16 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         }
     }
 
+    BackHandler(onBack = viewModel::closeProject)
+
+    // Save whenever the app leaves the screen so nothing is lost if Android ends the process.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) viewModel.flush() }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val message = state.message
     val messageText = message?.let { stringResource(it) }
     LaunchedEffect(message) {
@@ -94,9 +107,9 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         }
     }
 
-    val pickVisual = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickMultipleVisualMedia(MAX_PICK_ITEMS),
-    ) { uris -> if (uris.isNotEmpty()) viewModel.importVisual(uris, playheadMs) }
+    val pickVisual = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) viewModel.importVisual(uris, playheadMs)
+    }
 
     val pickAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.importAudio(uri, playheadMs)
@@ -145,9 +158,8 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
             )
 
             Toolbar(
-                onAddMedia = {
-                    pickVisual.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-                },
+                onProjects = viewModel::closeProject,
+                onAddMedia = { pickVisual.launch(VISUAL_MIME_TYPES) },
                 onAddAudio = { pickAudio.launch(arrayOf(AUDIO_MIME)) },
                 onSplit = { viewModel.splitSelected(playheadMs) },
                 onDelete = viewModel::deleteSelected,
@@ -223,6 +235,7 @@ private fun TransportBar(
 
 @Composable
 private fun Toolbar(
+    onProjects: () -> Unit,
     onAddMedia: () -> Unit,
     onAddAudio: () -> Unit,
     onSplit: () -> Unit,
@@ -233,6 +246,7 @@ private fun Toolbar(
         Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        FilledTonalButton(onClick = onProjects) { Text(stringResource(R.string.projects)) }
         FilledTonalButton(onClick = onAddMedia) { Text(stringResource(R.string.add_media)) }
         FilledTonalButton(onClick = onAddAudio) { Text(stringResource(R.string.add_audio)) }
         FilledTonalButton(onClick = onSplit) { Text(stringResource(R.string.split)) }

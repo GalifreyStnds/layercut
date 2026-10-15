@@ -48,6 +48,7 @@ dependencies {
     implementation(libs.lifecycle.viewmodel.compose)
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.coroutines.android)
+    implementation(libs.exifinterface)
 
     implementation(libs.media3.common)
     implementation(libs.media3.transformer)

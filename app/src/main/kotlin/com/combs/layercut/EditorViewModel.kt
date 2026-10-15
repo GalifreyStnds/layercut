@@ -1,6 +1,7 @@
 package com.combs.layercut
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
 import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
@@ -8,18 +9,32 @@ import androidx.lifecycle.viewModelScope
 import com.combs.layercut.core.Clip
 import com.combs.layercut.core.ClipType
 import com.combs.layercut.core.Project
+import com.combs.layercut.core.ProjectFormatException
+import com.combs.layercut.core.ProjectStore
+import com.combs.layercut.core.ProjectSummary
 import com.combs.layercut.core.Timeline
 import com.combs.layercut.core.TimelineException
 import com.combs.layercut.core.TrackKind
+import java.io.File
+import java.io.IOException
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class EditorUiState(
     val project: Project = Project.empty(),
+    val inEditor: Boolean = false,
+    val projects: List<ProjectSummary> = emptyList(),
     val selectedClipId: String? = null,
     val activeTrackId: String = BASE_TRACK_ID,
     @StringRes val message: Int? = null,
@@ -30,17 +45,110 @@ data class EditorUiState(
 }
 
 /** Owns the edit. All timeline changes go through [Timeline] so the rules live in one tested place. */
+@OptIn(FlowPreview::class)
 class EditorViewModel(application: Application) : AndroidViewModel(application) {
     private val _state = MutableStateFlow(EditorUiState())
     val state: StateFlow<EditorUiState> = _state.asStateFlow()
 
+    private val store = ProjectStore(File(application.filesDir, PROJECTS_DIR))
     private val undoStack = ArrayDeque<Project>()
+
+    init {
+        refreshProjects()
+        // Autosave shortly after edits settle. A new project is saved immediately when created.
+        viewModelScope.launch {
+            _state.map { it.project }.distinctUntilChanged().drop(1).debounce(AUTOSAVE_DEBOUNCE_MS)
+                .collect { if (_state.value.inEditor) persist(it) }
+        }
+    }
+
+    // Project library
+
+    fun refreshProjects() {
+        viewModelScope.launch {
+            val list = withContext(Dispatchers.IO) { store.list { AppLog.warn("project_skipped") } }
+            _state.update { it.copy(projects = list) }
+        }
+    }
+
+    fun newProject() {
+        val now = System.currentTimeMillis()
+        val project = Project.empty().copy(id = newId(), name = defaultName(now), createdAtMs = now, updatedAtMs = now)
+        undoStack.clear()
+        _state.update { it.copy(project = project, inEditor = true, selectedClipId = null, activeTrackId = EditorUiState.BASE_TRACK_ID) }
+        viewModelScope.launch { persist(project) }
+    }
+
+    fun openProject(id: String) {
+        viewModelScope.launch {
+            val loaded = try {
+                withContext(Dispatchers.IO) { store.load(id) }
+            } catch (e: ProjectFormatException) {
+                AppLog.error("project_load_failed", e)
+                null
+            }
+            if (loaded == null) {
+                postMessage(R.string.msg_project_open_failed)
+                return@launch
+            }
+            undoStack.clear()
+            _state.update {
+                it.copy(project = loaded, inEditor = true, selectedClipId = null, activeTrackId = EditorUiState.BASE_TRACK_ID)
+            }
+        }
+    }
+
+    /** Saves and returns to the project list. */
+    fun closeProject() {
+        val project = _state.value.project
+        viewModelScope.launch {
+            persist(project)
+            _state.update { it.copy(inEditor = false, selectedClipId = null) }
+            refreshProjects()
+        }
+    }
+
+    /** Saves right now. Call when the app leaves the screen. */
+    fun flush() {
+        val current = _state.value
+        if (current.inEditor) viewModelScope.launch { persist(current.project) }
+    }
+
+    fun renameProject(id: String, name: String) {
+        val clean = name.trim().take(MAX_NAME_LENGTH)
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { store.load(id)?.let { store.save(it.copy(name = clean)) } }
+            } catch (e: ProjectFormatException) {
+                AppLog.error("project_rename_failed", e)
+            } catch (e: IOException) {
+                AppLog.error("project_rename_failed", e)
+                postMessage(R.string.msg_save_failed)
+            }
+            refreshProjects()
+        }
+    }
+
+    fun deleteProject(id: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { store.delete(id) }
+            refreshProjects()
+        }
+    }
+
+    /** The folder for media this project owns, such as freeze frames and voiceovers. */
+    fun mediaDir(): File = store.mediaDir(_state.value.project.id)
+
+    // Selection
 
     fun selectClip(clipId: String?) = _state.update { it.copy(selectedClipId = clipId) }
 
     fun setActiveTrack(trackId: String) = _state.update { it.copy(activeTrackId = trackId) }
 
     fun messageShown() = _state.update { it.copy(message = null) }
+
+    // Gestures
 
     /** Call once when a drag begins so the whole drag undoes as one step. */
     fun beginGesture() = pushUndo(_state.value.project)
@@ -62,20 +170,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun nudgeMove(clipId: String, newStartMs: Long) = edit { Timeline.moveClip(it, clipId, newStartMs) }
 
     fun splitSelected(playheadMs: Long) {
-        val id = _state.value.selectedClipId
-        if (id == null) {
-            postMessage(R.string.msg_select_clip_first)
-            return
-        }
+        val id = requireSelection() ?: return
         edit { Timeline.splitClip(it, id, playheadMs) { newId() } }
     }
 
     fun deleteSelected() {
-        val id = _state.value.selectedClipId
-        if (id == null) {
-            postMessage(R.string.msg_select_clip_first)
-            return
-        }
+        val id = requireSelection() ?: return
         if (edit { Timeline.removeClip(it, id) }) _state.update { it.copy(selectedClipId = null) }
     }
 
@@ -87,13 +187,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /** Imports photo-picker results. Overlay layers place at the playhead when free, else at the track end. */
+    // Import
+
+    /** Imports picked files. Overlay layers place at the playhead when free, else at the track end. */
     fun importVisual(uris: List<Uri>, playheadMs: Long) {
         viewModelScope.launch {
             val requestId = newId()
             AppLog.info("import_started", requestId, "count" to uris.size, "kind" to "visual")
             var failures = 0
             for (uri in uris) {
+                keepAccess(uri)
                 val clip = buildVisualClip(uri)
                 if (clip == null) failures++ else placeOnActiveTrack(clip, playheadMs)
             }
@@ -106,6 +209,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val requestId = newId()
             AppLog.info("import_started", requestId, "count" to 1, "kind" to "audio")
+            keepAccess(uri)
             val length = MediaProbe.durationMs(getApplication(), uri)
             if (length == null) {
                 postMessage(R.string.msg_import_failed)
@@ -120,16 +224,38 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun reportPreviewFailure() = postMessage(R.string.msg_preview_failed)
 
+    /**
+     * Asks Android to keep read access to a picked file so saved projects reopen after a restart.
+     * Not every provider allows it, so a refusal is logged and the import carries on.
+     */
+    private fun keepAccess(uri: Uri) {
+        try {
+            getApplication<Application>().contentResolver
+                .takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (e: SecurityException) {
+            AppLog.warn("persist_access_refused", fields = arrayOf("error" to e.javaClass.simpleName))
+        }
+    }
+
     private suspend fun buildVisualClip(uri: Uri): Clip? {
         val context = getApplication<Application>()
         val mime = context.contentResolver.getType(uri).orEmpty()
         return when {
             mime.startsWith("video/") -> {
-                val length = MediaProbe.durationMs(context, uri) ?: return null
-                Clip(newId(), uri.toString(), ClipType.VIDEO, 0, 0, length, length)
+                val info = MediaProbe.video(context, uri) ?: return null
+                val length = info.durationMs ?: return null
+                Clip(
+                    newId(), uri.toString(), ClipType.VIDEO, 0, 0, length, length,
+                    widthPx = info.widthPx, heightPx = info.heightPx,
+                )
             }
-            mime.startsWith("image/") ->
-                Clip(newId(), uri.toString(), ClipType.IMAGE, 0, 0, DEFAULT_IMAGE_DURATION_MS, null)
+            mime.startsWith("image/") -> {
+                val info = MediaProbe.image(context, uri) ?: return null
+                Clip(
+                    newId(), uri.toString(), ClipType.IMAGE, 0, 0, DEFAULT_IMAGE_DURATION_MS, null,
+                    widthPx = info.widthPx, heightPx = info.heightPx,
+                )
+            }
             else -> null
         }
     }
@@ -144,6 +270,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             edit(silent = true) { Timeline.addClip(it, trackId, clip, preferredStartMs) }
         if (placedAtPreferred) return
         edit { Timeline.addClip(it, trackId, clip) }
+    }
+
+    private fun requireSelection(): String? {
+        val id = _state.value.selectedClipId
+        if (id == null) postMessage(R.string.msg_select_clip_first)
+        return id
     }
 
     /** Applies [op]. Returns true when the edit was accepted. Rejected edits leave the project untouched. */
@@ -163,6 +295,21 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private suspend fun persist(project: Project) {
+        if (project.id.isEmpty()) return
+        val stamped = project.copy(updatedAtMs = System.currentTimeMillis())
+        try {
+            withContext(Dispatchers.IO) { store.save(stamped) }
+        } catch (e: IOException) {
+            AppLog.error("project_save_failed", e)
+            postMessage(R.string.msg_save_failed)
+        }
+    }
+
+    private fun defaultName(nowMs: Long): String =
+        java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT)
+            .format(java.util.Date(nowMs))
+
     private fun pushUndo(project: Project) {
         undoStack.addLast(project)
         if (undoStack.size > MAX_UNDO_STEPS) undoStack.removeFirst()
@@ -173,7 +320,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private fun newId(): String = UUID.randomUUID().toString()
 
     private companion object {
+        const val PROJECTS_DIR = "projects"
         const val DEFAULT_IMAGE_DURATION_MS = 3_000L
         const val MAX_UNDO_STEPS = 50
+        const val AUTOSAVE_DEBOUNCE_MS = 800L
+        const val MAX_NAME_LENGTH = 80
     }
 }

@@ -12,11 +12,29 @@
     <string name="split">Split</string>
     <string name="delete_clip">Delete</string>
     <string name="undo">Undo</string>
+    <string name="projects">Projects</string>
+    <string name="open">Open</string>
 
     <string name="msg_edit_rejected">That edit is not allowed here. Clips cannot overlap, and trims stay inside the source.</string>
     <string name="msg_import_failed">Could not import that file. Try a different one.</string>
     <string name="msg_select_clip_first">Select a clip first.</string>
     <string name="msg_preview_failed">Preview failed. Try removing the last clip you added.</string>
+
+    <string name="msg_project_open_failed">Could not open that project.</string>
+    <string name="msg_save_failed">Could not save your project. Free some storage space.</string>
+
+    <string name="home_title">Projects</string>
+    <string name="home_empty">No projects yet. Start one to begin editing.</string>
+    <string name="new_project">New project</string>
+    <string name="project_summary">%1$s long, edited %2$s</string>
+    <string name="rename">Rename</string>
+    <string name="delete">Delete</string>
+    <string name="cancel">Cancel</string>
+    <string name="save">Save</string>
+    <string name="project_name_label">Project name</string>
+    <string name="rename_title">Rename project</string>
+    <string name="delete_title">Delete project?</string>
+    <string name="delete_body">%1$s will be removed from this phone. Your original videos and images are not touched.</string>
 
     <string name="empty_hint">Add a video or image to start.</string>
 
