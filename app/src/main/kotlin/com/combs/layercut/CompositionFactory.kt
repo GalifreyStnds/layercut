@@ -198,9 +198,7 @@ object CompositionFactory {
         val volume = if (clip.muted) 0f else clip.volume
         val needsGain = volume != 1f || clip.fadeInMs > 0 || clip.fadeOutMs > 0
         if (needsGain) {
-            processors += GainAudioProcessor(
-                volume, clip.fadeInMs * US_PER_MS, clip.fadeOutMs * US_PER_MS, clip.durationMs * US_PER_MS,
-            )
+            processors += GainAudioProcessor(volume, clip.fadeInMs, clip.fadeOutMs, clip.durationMs)
         }
         return processors
     }

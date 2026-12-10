@@ -71,12 +71,12 @@ object Layers {
      * clip a second time, which is the most expensive thing the preview can do.
      */
     fun from(project: Project, includeBackdrops: Boolean = true): List<Layer> {
-        val visual = project.tracks.filter { it.kind == TrackKind.VISUAL && it.clips.isNotEmpty() }
+        val visual = project.visualTracksTopFirst().filter { it.clips.isNotEmpty() }
         if (visual.isEmpty()) return emptyList()
         val layers = mutableListOf<Layer>()
         layers += Layer(LayerRole.CLOCK, listOf(spanClip(project, CLOCK_ID, 1, 1)))
         if (project.watermark.isUsable) layers += Layer(LayerRole.WATERMARK, listOf(watermarkClip(project)))
-        for (track in visual.asReversed()) {
+        for (track in visual) {
             layers += Layer(LayerRole.CONTENT, track.clips)
             val backdrop = track.clips.filter { it.blurBackground && it.type != ClipType.TEXT && it.fit == FitMode.FIT }
             if (includeBackdrops && backdrop.isNotEmpty()) layers += Layer(LayerRole.BACKDROP, backdrop)
