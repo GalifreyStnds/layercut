@@ -9,6 +9,10 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -210,10 +214,17 @@ private fun LookTab(clip: Clip, actions: InspectorActions) {
 
 @Composable
 private fun AnimateTab(clip: Clip, actions: InspectorActions) {
-    Text(stringResource(R.string.anim_in))
-    AnimationPicker(clip.animIn) { next -> actions.onAdjust { it.copy(animIn = next) } }
-    Text(stringResource(R.string.anim_out))
-    AnimationPicker(clip.animOut) { next -> actions.onAdjust { it.copy(animOut = next) } }
+    // One end at a time: two stacked pickers pushed the second one below the panel's fold.
+    var opening by remember(clip.id) { mutableStateOf(true) }
+    ChipRow {
+        ChoiceChip(stringResource(R.string.anim_in), opening) { opening = true }
+        ChoiceChip(stringResource(R.string.anim_out), !opening) { opening = false }
+    }
+    if (opening) {
+        AnimationPicker(clip.animIn) { next -> actions.onAdjust { it.copy(animIn = next) } }
+    } else {
+        AnimationPicker(clip.animOut) { next -> actions.onAdjust { it.copy(animOut = next) } }
+    }
 }
 
 @Composable

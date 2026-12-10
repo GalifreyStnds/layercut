@@ -11,7 +11,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Brightness
 import androidx.media3.effect.Contrast
 import androidx.media3.effect.Crop
-import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.GaussianBlur
 import androidx.media3.effect.HslAdjustment
 import androidx.media3.effect.RgbMatrix
@@ -48,7 +47,7 @@ object CompositionFactory {
 
     /**
      * Builds the composition at a canvas whose shorter side is [shortSide] pixels.
-     * Pass [exportFps] to cap the frame rate for export. Returns null when there is nothing to play.
+     * Pass [exportFps] to set the output frame rate. Returns null when there is nothing to play.
      */
     fun build(
         context: Context,
@@ -68,8 +67,9 @@ object CompositionFactory {
 
         val text = TextRenderer(context)
         val generated = GeneratedImages(context)
-        // Image layers can drive the output frame rate, so they match the export rate.
-        val imageFps = maxOf(DEFAULT_FRAME_RATE, exportFps ?: DEFAULT_FRAME_RATE)
+        // The clock layer is an image and the compositor follows its frames, so this is the output frame rate.
+        // Do not add FrameDropEffect: in Media3 1.8.0 it runs out of textures and kills the preview.
+        val imageFps = exportFps ?: DEFAULT_FRAME_RATE
         // Every picture layer lasts the full project, so no input ends early and freezes on its last frame.
         // Empty stretches are filled with a transparent picture, never a gap. A gap has no video, and the
         // preview player only draws once every layer has a picture to show.
@@ -92,11 +92,9 @@ object CompositionFactory {
         val hasSound = !videoOnly && project.tracks.any { track ->
             track.clips.any { it.type == ClipType.AUDIO || (it.type == ClipType.VIDEO && !it.muted) }
         }
-        val frameRateEffects = exportFps?.let { listOf<Effect>(FrameDropEffect.createDefaultFrameDropEffect(it.toFloat())) }.orEmpty()
         @Suppress("DEPRECATION")
         return Composition.Builder(sequences)
             .setVideoCompositorSettings(LayerCompositor(Size(canvasW, canvasH), layers, project.watermark))
-            .setEffects(Effects(emptyList(), frameRateEffects))
             .experimentalSetForceAudioTrack(hasSound)
             .build()
     }

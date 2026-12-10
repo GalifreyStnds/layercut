@@ -22,7 +22,33 @@ enum class LayerRole {
 }
 
 /** Where to draw a layer's picture on the canvas. Position is canvas-normalized, rotation is clockwise degrees. */
-data class Placement(val x: Float, val y: Float, val scale: Float, val rotationDeg: Float, val alpha: Float)
+data class Placement(
+    val x: Float,
+    val y: Float,
+    val scale: Float,
+    val rotationDeg: Float,
+    val alpha: Float,
+    /** Half the drawn size in canvas-normalized units, before rotation. */
+    val halfWidth: Float = 0f,
+    val halfHeight: Float = 0f,
+)
+
+/**
+ * One axis of a position, split into the two anchors Media3 accepts, each within -1 to 1.
+ * The drawn center is [background] - [overlay] * half size.
+ */
+data class Anchor(val background: Float, val overlay: Float) {
+    companion object {
+        /** Null when [center] is so far out that the picture is entirely off the canvas. */
+        fun of(center: Float, half: Float): Anchor? {
+            val background = center.coerceIn(-1f, 1f)
+            val excess = background - center
+            if (excess == 0f) return Anchor(background, 0f)
+            // ponytail: ignores rotation, so a tilted corner can vanish a few frames early.
+            return if (kotlin.math.abs(excess) < half) Anchor(background, excess / half) else null
+        }
+    }
+}
 
 /** One compositor input: a lane of clips drawn together. Clips never overlap within a layer. */
 data class Layer(val role: LayerRole, val clips: List<Clip>)
@@ -81,7 +107,12 @@ object Layers {
             return Placement(0f, 0f, fill, 0f, effective.opacity)
         }
         val scale = ClipMath.fitScale(clip, canvasW, canvasH) * effective.scale
-        return Placement(effective.x, effective.y, scale, effective.rotationDeg, effective.opacity)
+        val size = ClipMath.visibleSize(clip)
+        return Placement(
+            effective.x, effective.y, scale, effective.rotationDeg, effective.opacity,
+            halfWidth = (size?.first ?: 0f) * scale / canvasW,
+            halfHeight = (size?.second ?: 0f) * scale / canvasH,
+        )
     }
 
     private fun watermarkClip(project: Project): Clip =

@@ -49,9 +49,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
@@ -68,11 +69,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.combs.layercut.R
+import com.combs.layercut.core.AnimationType
 import com.combs.layercut.core.Clip
+import com.combs.layercut.core.ClipAnimation
 import com.combs.layercut.core.ClipType
 import com.combs.layercut.core.Gap
-import com.combs.layercut.core.Ripple
 import com.combs.layercut.core.Project
+import com.combs.layercut.core.Ripple
 import com.combs.layercut.core.Track
 import com.combs.layercut.core.TrackKind
 import com.combs.layercut.core.formatTimecode
@@ -409,6 +412,7 @@ private fun ClipBlock(clip: Clip, isSelected: Boolean, actions: TimelineActions,
                 },
         ) {
             ClipFace(clip, width)
+            Ramps(clip)
         }
         if (isSelected) {
             TrimHandle(
@@ -428,6 +432,26 @@ private fun ClipBlock(clip: Clip, isSelected: Boolean, actions: TimelineActions,
                 snapEdge = { actions.snapEdge(clip.id, it, thresholdMs) },
             )
         }
+    }
+}
+
+/** A wedge at each end of a clip that fades or animates, as wide as the effect lasts. */
+@Composable
+private fun Ramps(clip: Clip) {
+    fun length(fadeMs: Long, anim: ClipAnimation): Long =
+        maxOf(fadeMs, if (anim.type == AnimationType.NONE) 0L else anim.durationMs.coerceAtMost(clip.durationMs / 2))
+    val inMs = length(clip.fadeInMs, clip.animIn)
+    val outMs = length(clip.fadeOutMs, clip.animOut)
+    if (inMs <= 0L && outMs <= 0L) return
+    Canvas(Modifier.fillMaxSize()) {
+        fun wedge(edge: Float, tip: Float) {
+            val shade = Path().apply { moveTo(edge, 0f); lineTo(tip, 0f); lineTo(edge, size.height); close() }
+            drawPath(shade, Color(0x99000000))
+            drawLine(Color.White, Offset(edge, size.height), Offset(tip, 0f), strokeWidth = 2.dp.toPx())
+        }
+        fun widthOf(ms: Long) = size.width * (ms.toFloat() / clip.durationMs).coerceAtMost(1f)
+        if (inMs > 0L) wedge(0f, widthOf(inMs))
+        if (outMs > 0L) wedge(size.width, size.width - widthOf(outMs))
     }
 }
 

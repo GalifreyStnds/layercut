@@ -5,6 +5,7 @@ import androidx.media3.common.VideoCompositorSettings
 import androidx.media3.common.util.Size
 import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.common.util.UnstableApi
+import com.combs.layercut.core.Anchor
 import com.combs.layercut.core.Layer
 import com.combs.layercut.core.Layers
 import com.combs.layercut.core.Watermark
@@ -40,8 +41,12 @@ class LayerCompositor(
         val layer = currentLayers.getOrNull(inputId) ?: return hidden
         val timeMs = presentationTimeUs / US_PER_MS
         val spot = Layers.placementAt(layer, timeMs, canvas.width, canvas.height, watermark) ?: return hidden
+        // Slides and offsets can leave the canvas, but Media3 rejects anchors outside -1 to 1.
+        val x = Anchor.of(spot.x, spot.halfWidth) ?: return hidden
+        val y = Anchor.of(spot.y, spot.halfHeight) ?: return hidden
         return StaticOverlaySettings.Builder()
-            .setBackgroundFrameAnchor(spot.x, spot.y)
+            .setBackgroundFrameAnchor(x.background, y.background)
+            .setOverlayFrameAnchor(x.overlay, y.overlay)
             .setScale(spot.scale, spot.scale)
             // Media3 rotates counterclockwise. The editor stores clockwise degrees.
             .setRotationDegrees(-spot.rotationDeg)
