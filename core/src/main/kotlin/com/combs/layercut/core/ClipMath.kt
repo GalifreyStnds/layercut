@@ -3,7 +3,7 @@ package com.combs.layercut.core
 import kotlin.math.max
 import kotlin.math.min
 
-/** Geometry and animation maths shared by the preview, the export, and the editor UI. */
+/** Geometry, animation and sound-level maths. Audio gain is shared by the preview and the export. */
 object ClipMath {
     /** Slide animations travel this far in canvas-normalized units, which is one full frame width or height. */
     private const val SLIDE_DISTANCE = 2f
@@ -15,10 +15,17 @@ object ClipMath {
      */
     fun audioGain(clip: Clip, timelineMs: Long): Float {
         if (clip.muted || timelineMs < clip.timelineStartMs || timelineMs >= clip.timelineEndMs) return 0f
-        val elapsed = timelineMs - clip.timelineStartMs
-        val fadeIn = if (clip.fadeInMs > 0) (elapsed.toFloat() / clip.fadeInMs).coerceIn(0f, 1f) else 1f
-        val fadeOut = if (clip.fadeOutMs > 0) ((clip.durationMs - elapsed).toFloat() / clip.fadeOutMs).coerceIn(0f, 1f) else 1f
-        return clip.volume * fadeIn * fadeOut
+        return fadeGain(clip.volume, clip.fadeInMs, clip.fadeOutMs, clip.durationMs, (timelineMs - clip.timelineStartMs).toFloat())
+    }
+
+    /**
+     * [volume] times a linear fade in and fade out, [elapsedMs] into a clip [durationMs] long.
+     * The export calls this once per audio frame, so it takes fractional milliseconds.
+     */
+    fun fadeGain(volume: Float, fadeInMs: Long, fadeOutMs: Long, durationMs: Long, elapsedMs: Float): Float {
+        val fadeIn = if (fadeInMs > 0) (elapsedMs / fadeInMs).coerceIn(0f, 1f) else 1f
+        val fadeOut = if (fadeOutMs > 0) ((durationMs - elapsedMs) / fadeOutMs).coerceIn(0f, 1f) else 1f
+        return volume * fadeIn * fadeOut
     }
 
     /** The clip's transform at [timeMs] (clip-relative), from keyframes when present. */

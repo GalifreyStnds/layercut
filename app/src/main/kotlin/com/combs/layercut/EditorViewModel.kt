@@ -1,7 +1,6 @@
 package com.combs.layercut
 
 import android.app.Application
-import android.content.Intent
 import android.net.Uri
 import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
@@ -73,7 +72,7 @@ data class EditorUiState(
     @StringRes val message: Int? = null,
 ) {
     companion object {
-        const val BASE_TRACK_ID = "v0"
+        const val BASE_TRACK_ID = Project.BASE_TRACK_ID
     }
 }
 
@@ -529,32 +528,21 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val requestId = newId()
             AppLog.info("import_started", requestId, "count" to 1, "kind" to "audio")
-            keepAccess(uri)
-            val length = MediaProbe.durationMs(getApplication(), uri)
-            if (length == null) {
+            // Copied like pictures, so moving or deleting the original file cannot break the project.
+            val mime = getApplication<Application>().contentResolver.getType(uri) ?: "audio/*"
+            val local = copyIntoProject(uri, mime)
+            val length = local?.let { MediaProbe.durationMs(getApplication(), it) }
+            if (local == null || length == null) {
                 postMessage(R.string.msg_import_failed)
                 return@launch
             }
-            val clip = Clip(newId(), uri.toString(), ClipType.AUDIO, 0, 0, length, length)
+            val clip = Clip(newId(), local.toString(), ClipType.AUDIO, 0, 0, length, length)
             placeOn(audioTargetTrack(playheadMs, length), clip, playheadMs)
             AppLog.info("import_finished", requestId, "failed" to 0)
         }
     }
 
     fun reportPreviewFailure() = postMessage(R.string.msg_preview_failed)
-
-    /**
-     * Asks Android to keep read access to a picked file so saved projects reopen after a restart.
-     * Not every provider allows it, so a refusal is logged and the import carries on.
-     */
-    private fun keepAccess(uri: Uri) {
-        try {
-            getApplication<Application>().contentResolver
-                .takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        } catch (e: SecurityException) {
-            AppLog.warn("persist_access_refused", fields = arrayOf("error" to e.javaClass.simpleName))
-        }
-    }
 
     private suspend fun buildVisualClip(picked: Uri): Clip? {
         val context = getApplication<Application>()
@@ -674,7 +662,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         const val FREEZE_MS = 2_000L
         const val TEXT_DURATION_MS = 3_000L
         const val STICKER_SIZE = 0.15f
-        const val TEXT_TRACK_ID = "v2"
+        const val TEXT_TRACK_ID = Project.TEXT_TRACK_ID
         const val US_PER_MS = 1_000L
     }
 }

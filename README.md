@@ -4,12 +4,12 @@ Offline, lightweight, layered video editor for Android. Personal use. No account
 
 ## What it does
 
-- Import video and images from the gallery picker. Each pick is copied into the project, so it survives the picker's temporary access. Audio files come from the file picker.
+- Import video and images from the gallery picker. Audio files come from the file picker. Every pick, audio included, is copied into the project, so moving or deleting the original does not break it.
 - Editor layout: preview, transport, a timeline with a fixed center playhead (drag the timeline to scrub), and a bottom tool strip that changes when a clip is selected.
-- Three picture layers plus one audio track. Trim, split, move, duplicate, drag between layers, undo.
+- Three picture layers plus three audio layers. Trim, split, move, duplicate, drag between layers, undo.
 - Per clip: speed, volume, fade in and out, mute, detach audio, position, size, rotation, opacity,
   keyframes, crop, 90 degree turns, flips, fit or fill or original size, blurred background,
-  8 filters, brightness, contrast, saturation, enter and exit animations.
+  7 filters, brightness, contrast, saturation, enter and exit animations.
 - Titles and emoji stickers. Freeze frame. Voiceover recording.
 - Canvas shapes for social: 9:16, 4:5, 1:1, 4:3, 16:9.
 - Watermark image in any corner with size and opacity.
@@ -24,8 +24,9 @@ music library, stock media, any AI feature.
 
 ## Build
 
-CI builds on every push. Download the `layercut-debug-apk` artifact from the latest green run
-on the Actions tab and install it. Locally: open in Android Studio and run `./gradlew :core:test :app:installDebug`.
+CI builds pushes to main, pull requests and manual runs, with a pinned Gradle (not the wrapper).
+Download the `layercut-debug-apk` artifact from the latest green run on the Actions tab and install it.
+Locally: open in Android Studio and run `./gradlew :core:test :app:installDebug`.
 
 ## Layout
 
@@ -40,7 +41,7 @@ on the Actions tab and install it. Locally: open in Android Studio and run `./gr
 
 ## Known limits and risks to verify on a device
 
-The app compiles and the core tests pass in CI. Nothing here has run on a phone yet.
+Export, preview and in and out animations work on a Galaxy S23 Ultra (December 2026). The items below are still unconfirmed.
 
 1. **Layer order and placement.** Layer 3 should draw over layer 2 over layer 1. If the order is reversed
    or small overlays appear full screen, report it. The compositor is the place to fix.

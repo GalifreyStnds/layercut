@@ -171,7 +171,7 @@ private fun TimelineBody(
     val scroll = rememberScrollState()
     val contentWidth = msToDp(project.durationMs, dps)
     // Top picture layer first, so the stack reads like the picture. Audio layers sit below, in order.
-    val rows = project.tracks.filter { it.kind == TrackKind.VISUAL }.asReversed() +
+    val rows = project.visualTracksTopFirst() +
         project.tracks.filter { it.kind == TrackKind.AUDIO }
     val latestSeek by rememberUpdatedState(actions.onSeek)
     // The scroll position this code last set itself. Scroll changes that match it are not the user's.

@@ -236,12 +236,21 @@ data class Project(
         return null
     }
 
+    /** Picture layers with the one drawn on top first. Later visual tracks draw over earlier ones. */
+    fun visualTracksTopFirst(): List<Track> = tracks.filter { it.kind == TrackKind.VISUAL }.asReversed()
+
     companion object {
         const val VISUAL_TRACK_COUNT = 3
         const val AUDIO_TRACK_COUNT = 3
         const val SCHEMA_VERSION = 1
         const val DEFAULT_NAME = "Untitled"
         const val BLACK_ARGB = 0xFF000000.toInt()
+
+        /** The bottom picture layer, where imported clips line up end to end. */
+        const val BASE_TRACK_ID = "v0"
+
+        /** The top picture layer, where titles and stickers go by default. */
+        const val TEXT_TRACK_ID = "v${VISUAL_TRACK_COUNT - 1}"
 
         /** An empty project: 3 visual layers (base first) and 3 audio layers. */
         fun empty(): Project {
