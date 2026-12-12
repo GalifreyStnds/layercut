@@ -28,7 +28,7 @@ import kotlin.math.roundToInt
 
 private const val PERCENT = 100
 
-/** Canvas shape, watermark, and export quality for the whole project. */
+/** Canvas shape and watermark for the whole project. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsSheet(
@@ -49,14 +49,12 @@ fun SettingsSheet(
             CanvasChoices(project.canvas) { aspect -> onChange { it.copy(canvas = aspect) } }
             Heading(R.string.watermark_title)
             WatermarkControls(project.watermark, onPickWatermark) { w -> onChange { it.copy(watermark = w) } }
-            Heading(R.string.export_settings_title)
-            ExportChoices(project.export) { e -> onChange { it.copy(export = e) } }
         }
     }
 }
 
 @Composable
-private fun Heading(@StringRes text: Int) {
+internal fun Heading(@StringRes text: Int) {
     Text(stringResource(text), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
 }
 
@@ -92,7 +90,7 @@ private fun WatermarkControls(current: Watermark, onPick: () -> Unit, onChange: 
 }
 
 @Composable
-private fun ExportChoices(current: ExportSettings, onChange: (ExportSettings) -> Unit) {
+internal fun ExportChoices(current: ExportSettings, onChange: (ExportSettings) -> Unit) {
     Text(stringResource(R.string.resolution))
     ChipRow {
         ExportSettings.SHORT_SIDE_OPTIONS.forEach { side ->
