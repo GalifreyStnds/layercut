@@ -105,6 +105,8 @@ private val TIMELINE_HEIGHT_WITH_PANEL = 116.dp
 private val PANEL_MAX_HEIGHT = 300.dp
 // Narrow enough that a seventh tool peeks in on a phone, which shows the row scrolls.
 private val TOOL_WIDTH = 60.dp
+// Four of these fit beside the centred play button. At the default 48dp, Undo was squeezed to a sliver.
+private val TRANSPORT_BUTTON = Modifier.width(40.dp)
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -519,16 +521,16 @@ private fun TransportBar(
             }
         }
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onToggleSnap) {
+            IconButton(onClick = onToggleSnap, modifier = TRANSPORT_BUTTON) {
                 Icon(
                     EditorIcons.Magnet,
                     contentDescription = stringResource(if (snapEnabled) R.string.snap_on else R.string.snap_off),
                     tint = if (snapEnabled) Palette.Accent else Palette.TextSecondary,
                 )
             }
-            IconButton(onClick = onZoomOut) { Icon(EditorIcons.Remove, contentDescription = stringResource(R.string.zoom_out)) }
-            IconButton(onClick = onZoomIn) { Icon(EditorIcons.Add, contentDescription = stringResource(R.string.zoom_in)) }
-            IconButton(onClick = onUndo) { Icon(EditorIcons.Undo, contentDescription = stringResource(R.string.undo)) }
+            IconButton(onClick = onZoomOut, modifier = TRANSPORT_BUTTON) { Icon(EditorIcons.Remove, contentDescription = stringResource(R.string.zoom_out)) }
+            IconButton(onClick = onZoomIn, modifier = TRANSPORT_BUTTON) { Icon(EditorIcons.Add, contentDescription = stringResource(R.string.zoom_in)) }
+            IconButton(onClick = onUndo, modifier = TRANSPORT_BUTTON) { Icon(EditorIcons.Undo, contentDescription = stringResource(R.string.undo)) }
         }
     }
 }
