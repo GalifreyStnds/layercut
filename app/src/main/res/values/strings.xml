@@ -148,7 +148,7 @@
     <string name="voiceover">Voiceover</string>
     <string name="stop_recording">Stop recording</string>
     <string name="duplicate">Duplicate</string>
-    <string name="freeze">Freeze frame</string>
+    <string name="freeze">Freeze</string>
     <string name="zoom_in">Zoom in</string>
     <string name="zoom_out">Zoom out</string>
     <string name="settings">Settings</string>
@@ -184,6 +184,11 @@
     <string name="msg_mic_needed">Microphone permission is needed to record a voiceover.</string>
     <string name="playhead_label">Playhead</string>
     <string name="tool_done">Done</string>
+    <string name="tool_media">Media</string>
+    <string name="tool_trim">Trim</string>
+    <string name="tool_back_short">Back</string>
+    <string name="share">Share</string>
+    <string name="export_now">Export video</string>
     <string name="tool_back">Back to tools</string>
     <string name="more_options">More options</string>
     <string name="project_cover">Project cover</string>
@@ -197,7 +202,7 @@
     <string name="gap_label">Gap, %1$s. Selected.</string>
     <string name="gap_description">Empty space, %1$s. Tap to select.</string>
     <string name="delete_gap">Delete gap</string>
-    <string name="ripple_delete">Ripple delete</string>
+    <string name="ripple_delete">Delete and close gap</string>
     <string name="trim_start_playhead">Trim start</string>
     <string name="trim_end_playhead">Trim end</string>
     <string name="close_gaps">Close gaps</string>

@@ -30,6 +30,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -42,7 +44,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -94,7 +95,6 @@ private const val PREVIEW_SHORT_SIDE = 540
 private const val PREVIEW_FPS = 30
 private const val REBUILD_DEBOUNCE_MS = 400L
 private const val READY_TIMEOUT_MS = 15_000L
-private const val OVERLAY_SCRIM_ARGB = 0xCC000000
 private const val PLAYHEAD_POLL_MS = 33L
 private const val AUDIO_MIME = "audio/*"
 private const val ZOOM_STEP = 1.5f
@@ -103,7 +103,8 @@ private const val MAX_ZOOM = 8f
 private val TIMELINE_HEIGHT = 188.dp
 private val TIMELINE_HEIGHT_WITH_PANEL = 116.dp
 private val PANEL_MAX_HEIGHT = 300.dp
-private val TOOL_WIDTH = 68.dp
+// Narrow enough that a seventh tool peeks in on a phone, which shows the row scrolls.
+private val TOOL_WIDTH = 60.dp
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -119,7 +120,8 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
     var showText by remember { mutableStateOf(false) }
     var showStickers by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
-    // True from the moment a rebuild starts until the preview is ready, so edits cannot land on a stale picture.
+    var showExport by remember { mutableStateOf(false) }
+    // True from the moment a rebuild starts until the preview is ready. Drives the spinner on the preview.
     var rebuilding by remember { mutableStateOf(false) }
     val durationMs = state.project.durationMs
 
@@ -315,6 +317,18 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         )
     }
 
+    if (showExport) {
+        ExportSheet(
+            settings = state.project.export,
+            onChange = { settings -> viewModel.editProject { it.copy(export = settings) } },
+            onExport = {
+                showExport = false
+                startExport()
+            },
+            onDismiss = { showExport = false },
+        )
+    }
+
     val addMedia = { pickVisual.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
 
     Scaffold(
@@ -327,7 +341,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
             TopBar(
                 onBack = viewModel::closeProject,
                 onSettings = { showSettings = true },
-                onExport = startExport,
+                onExport = { showExport = true },
             )
             if (state.importing > 0) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -349,6 +363,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 PreviewSurface(preview, state.project.canvas)
                 if (durationMs == 0L) EmptyState(onAdd = addMedia)
+                if (rebuilding) PreviewBusy(Modifier.align(Alignment.TopEnd))
             }
             TransportBar(
                 playing = playing,
@@ -402,31 +417,21 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                 )
             }
         }
-        if (rebuilding) PreviewBusyOverlay()
     }
 }
 
-/** Dims the editor and swallows every touch while the preview rebuilds, so no edit lands on a stale picture. */
+/** A small spinner on the preview while it rebuilds. The editor stays usable: a newer edit restarts the rebuild. */
 @Composable
-private fun PreviewBusyOverlay() {
+private fun PreviewBusy(modifier: Modifier) {
     val label = stringResource(R.string.preview_updating)
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Color(OVERLAY_SCRIM_ARGB))
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) awaitPointerEvent().changes.forEach { it.consume() }
-                }
-            }
-            .semantics { liveRegion = LiveRegionMode.Polite },
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            CircularProgressIndicator(color = Palette.Accent)
-            Text(label, style = MaterialTheme.typography.titleSmall, color = Color.White)
-        }
-    }
+    CircularProgressIndicator(
+        color = Palette.Accent,
+        strokeWidth = 3.dp,
+        modifier = modifier.padding(12.dp).size(24.dp).semantics {
+            contentDescription = label
+            liveRegion = LiveRegionMode.Polite
+        },
+    )
 }
 
 @Composable
@@ -564,10 +569,10 @@ private fun ToolStrip(
             ToolButton(EditorIcons.Delete, R.string.delete_gap, onDeleteGap, tint = Palette.Danger)
         } else if (selected == null) {
             if (activeTrackHasGaps) ToolButton(EditorIcons.CloseGaps, R.string.close_gaps, onCloseGaps)
-            ToolButton(EditorIcons.Media, R.string.add_media, onAddMedia)
-            ToolButton(EditorIcons.Audio, R.string.add_audio, onAddAudio)
-            ToolButton(EditorIcons.Text, R.string.add_text, onAddText)
-            ToolButton(EditorIcons.Sticker, R.string.add_sticker, onAddSticker)
+            ToolButton(EditorIcons.Media, R.string.tool_media, onAddMedia)
+            ToolButton(EditorIcons.Audio, R.string.type_audio, onAddAudio)
+            ToolButton(EditorIcons.Text, R.string.type_text, onAddText)
+            ToolButton(EditorIcons.Sticker, R.string.sticker_item, onAddSticker)
             ToolButton(
                 if (recording) EditorIcons.Stop else EditorIcons.Mic,
                 if (recording) R.string.stop_recording else R.string.voiceover,
@@ -575,15 +580,47 @@ private fun ToolStrip(
                 tint = if (recording) Palette.Danger else Color.Unspecified,
             )
         } else {
-            ToolButton(EditorIcons.Back, R.string.tool_back, onBack)
+            ToolButton(EditorIcons.Back, R.string.tool_back_short, onBack)
             ToolButton(EditorIcons.Split, R.string.split, onSplit)
-            ToolButton(EditorIcons.TrimStart, R.string.trim_start_playhead, onTrimStartToPlayhead)
-            ToolButton(EditorIcons.TrimEnd, R.string.trim_end_playhead, onTrimEndToPlayhead)
+            ToolMenu(
+                EditorIcons.TrimStart,
+                R.string.tool_trim,
+                listOf(R.string.trim_start_playhead to onTrimStartToPlayhead, R.string.trim_end_playhead to onTrimEndToPlayhead),
+            )
+            ToolMenu(
+                EditorIcons.Delete,
+                R.string.delete_clip,
+                listOf(R.string.delete_clip to onDelete, R.string.ripple_delete to onRippleDelete),
+                tint = Palette.Danger,
+            )
             tabsFor(selected).forEach { tab -> ToolButton(tab.icon, tab.toolLabel, { onOpenTool(tab) }) }
             ToolButton(EditorIcons.Copy, R.string.duplicate, onDuplicate)
             if (selected.type == ClipType.VIDEO) ToolButton(EditorIcons.Freeze, R.string.freeze, onFreeze)
-            ToolButton(EditorIcons.Delete, R.string.delete_clip, onDelete, tint = Palette.Danger)
-            ToolButton(EditorIcons.CloseGaps, R.string.ripple_delete, onRippleDelete, tint = Palette.Danger)
+        }
+    }
+}
+
+/** A tool that offers a short list of related actions. */
+@Composable
+private fun ToolMenu(
+    icon: ImageVector,
+    @StringRes label: Int,
+    actions: List<Pair<Int, () -> Unit>>,
+    tint: Color = Color.Unspecified,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        ToolButton(icon, label, { open = true }, tint)
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            actions.forEach { (text, action) ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(text)) },
+                    onClick = {
+                        open = false
+                        action()
+                    },
+                )
+            }
         }
     }
 }
@@ -612,7 +649,7 @@ private fun ToolButton(
                 text = text,
                 style = MaterialTheme.typography.labelSmall,
                 color = tint.takeIf { it != Color.Unspecified } ?: Palette.TextSecondary,
-                maxLines = 1,
+                maxLines = 2,
                 textAlign = TextAlign.Center,
             )
         }
