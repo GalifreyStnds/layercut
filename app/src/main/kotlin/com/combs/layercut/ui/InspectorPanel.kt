@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.combs.layercut.R
+import com.combs.layercut.core.Adjustments
 import com.combs.layercut.core.AnimationType
 import com.combs.layercut.core.Clip
 import com.combs.layercut.core.ClipAnimation
@@ -69,7 +70,20 @@ data class InspectorActions(
     val onAddKeyframe: () -> Unit,
     val onRemoveKeyframe: () -> Unit,
     val onDetachAudio: () -> Unit,
+    val onReset: ((Clip) -> Clip) -> Unit,
 )
+
+/** What "Reset" does for a tool, or null when the tool offers none. */
+fun resetFor(tab: InspectorTab): ((Clip) -> Clip)? = when (tab) {
+    InspectorTab.MOVE -> { clip ->
+        val centred = clip.copy(transform = Transform(), keyframes = emptyList())
+        // Text keeps its own fit; the panel does not offer fit controls for it.
+        if (clip.type == ClipType.TEXT) centred else centred.copy(fit = FitMode.FIT, blurBackground = false)
+    }
+    InspectorTab.CROP -> { clip -> clip.copy(crop = CropRect(), quarterTurns = 0, flipH = false, flipV = false) }
+    InspectorTab.LOOK -> { clip -> clip.copy(filter = FilterPreset.NONE, adjustments = Adjustments()) }
+    else -> null
+}
 
 /** The controls for one tool of the selected clip. */
 @Composable
