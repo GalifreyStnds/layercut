@@ -461,6 +461,15 @@ private fun PreviewSurface(preview: PreviewController, canvas: CanvasAspect) {
     val description = stringResource(R.string.preview_description)
     AndroidView(
         factory = { ctx -> SurfaceView(ctx).also(preview::attach) },
+        // The drawing buffer keeps one size per canvas shape and Android scales it to the view. A paused
+        // player draws no new frame when its surface changes size, so opening a tool panel left it black.
+        update = { view ->
+            val shortest = minOf(canvas.widthRatio, canvas.heightRatio)
+            view.holder.setFixedSize(
+                PREVIEW_SHORT_SIDE * canvas.widthRatio / shortest,
+                PREVIEW_SHORT_SIDE * canvas.heightRatio / shortest,
+            )
+        },
         modifier = Modifier
             .padding(horizontal = 8.dp, vertical = 4.dp)
             .aspectRatio(canvas.widthRatio.toFloat() / canvas.heightRatio)
