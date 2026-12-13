@@ -84,6 +84,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     private val store = ProjectStore(File(application.filesDir, PROJECTS_DIR))
     private val undoStack = ArrayDeque<Project>()
+    private val redoStack = ArrayDeque<Project>()
 
     init {
         refreshProjects()
@@ -107,6 +108,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val now = System.currentTimeMillis()
         val project = Project.empty().copy(id = newId(), name = defaultName(now), createdAtMs = now, updatedAtMs = now)
         undoStack.clear()
+        redoStack.clear()
         _state.update { it.copy(project = project, inEditor = true, selectedClipId = null, activeTrackId = EditorUiState.BASE_TRACK_ID) }
         viewModelScope.launch { persist(project) }
     }
@@ -124,6 +126,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
             undoStack.clear()
+            redoStack.clear()
             _state.update {
                 it.copy(project = loaded.withStandardTracks(), inEditor = true, selectedClipId = null, activeTrackId = EditorUiState.BASE_TRACK_ID)
             }
@@ -228,6 +231,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val id = _state.value.selectedClipId ?: return
         val joined = coalescing()
         edit(pushUndo = !joined, silent = true) { Timeline.updateClip(it, id, change) }
+    }
+
+    /** Puts one tool's settings back to their defaults, always as its own undo step. */
+    fun resetSelected(reset: (Clip) -> Clip) {
+        val id = _state.value.selectedClipId ?: return
+        lastAdjustAtMs = 0L
+        edit { Timeline.updateClip(it, id, reset) }
     }
 
     fun setSpeedSelected(speed: Float) {
@@ -455,11 +465,19 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (edit { Timeline.removeClip(it, id) }) _state.update { it.copy(selectedClipId = null) }
     }
 
-    fun undo() {
-        val previous = undoStack.removeLastOrNull() ?: return
+    fun undo() = restore(undoStack, redoStack)
+
+    fun redo() = restore(redoStack, undoStack)
+
+    /** Steps one entry from [from] to the project, keeping the replaced one on [to]. */
+    private fun restore(from: ArrayDeque<Project>, to: ArrayDeque<Project>) {
+        val target = from.removeLastOrNull() ?: return
+        to.addLast(_state.value.project)
+        // The next slider move must start its own undo step, not join one from before this jump.
+        lastAdjustAtMs = 0L
         _state.update { current ->
-            val selectionSurvives = current.selectedClipId?.let { previous.findClip(it) != null } == true
-            current.copy(project = previous, selectedGap = null, selectedClipId = current.selectedClipId.takeIf { selectionSurvives })
+            val selectionSurvives = current.selectedClipId?.let { target.findClip(it) != null } == true
+            current.copy(project = target, selectedGap = null, selectedClipId = current.selectedClipId.takeIf { selectionSurvives })
         }
     }
 
@@ -645,6 +663,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun pushUndo(project: Project) {
         undoStack.addLast(project)
+        // A new edit starts a new branch of history.
+        redoStack.clear()
         if (undoStack.size > MAX_UNDO_STEPS) undoStack.removeFirst()
     }
 

@@ -188,6 +188,8 @@
     <string name="tool_trim">Trim</string>
     <string name="tool_back_short">Back</string>
     <string name="share">Share</string>
+    <string name="redo">Redo</string>
+    <string name="reset">Reset</string>
     <string name="export_now">Export video</string>
     <string name="tool_back">Back to tools</string>
     <string name="more_options">More options</string>

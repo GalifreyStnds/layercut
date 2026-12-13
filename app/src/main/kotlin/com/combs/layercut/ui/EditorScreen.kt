@@ -41,6 +41,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -105,8 +106,6 @@ private val TIMELINE_HEIGHT_WITH_PANEL = 116.dp
 private val PANEL_MAX_HEIGHT = 300.dp
 // Narrow enough that a seventh tool peeks in on a phone, which shows the row scrolls.
 private val TOOL_WIDTH = 60.dp
-// Four of these fit beside the centred play button. At the default 48dp, Undo was squeezed to a sliver.
-private val TRANSPORT_BUTTON = Modifier.width(40.dp)
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -274,6 +273,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         onAddKeyframe = { viewModel.addKeyframeSelected(playheadMs) },
         onRemoveKeyframe = { viewModel.removeKeyframeSelected(playheadMs) },
         onDetachAudio = viewModel::detachAudioSelected,
+        onReset = viewModel::resetSelected,
     )
 
     val selected = state.selectedClipId?.let { state.project.findClip(it)?.second }
@@ -342,6 +342,8 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         Column(Modifier.fillMaxSize().padding(padding)) {
             TopBar(
                 onBack = viewModel::closeProject,
+                onUndo = viewModel::undo,
+                onRedo = viewModel::redo,
                 onSettings = { showSettings = true },
                 onExport = { showExport = true },
             )
@@ -377,7 +379,6 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                 },
                 snapEnabled = state.snapEnabled,
                 onToggleSnap = viewModel::toggleSnap,
-                onUndo = viewModel::undo,
                 onZoomOut = { zoom = (zoom / ZOOM_STEP).coerceAtLeast(MIN_ZOOM) },
                 onZoomIn = { zoom = (zoom * ZOOM_STEP).coerceAtMost(MAX_ZOOM) },
             )
@@ -437,13 +438,15 @@ private fun PreviewBusy(modifier: Modifier) {
 }
 
 @Composable
-private fun TopBar(onBack: () -> Unit, onSettings: () -> Unit, onExport: () -> Unit) {
+private fun TopBar(onBack: () -> Unit, onUndo: () -> Unit, onRedo: () -> Unit, onSettings: () -> Unit, onExport: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onBack) { Icon(EditorIcons.Back, contentDescription = stringResource(R.string.projects)) }
         Spacer(Modifier.weight(1f))
+        IconButton(onClick = onUndo) { Icon(EditorIcons.Undo, contentDescription = stringResource(R.string.undo)) }
+        IconButton(onClick = onRedo) { Icon(EditorIcons.Redo, contentDescription = stringResource(R.string.redo)) }
         IconButton(onClick = onSettings) { Icon(EditorIcons.Settings, contentDescription = stringResource(R.string.settings)) }
         Button(onClick = onExport, shape = CircleShape, modifier = Modifier.padding(end = 8.dp)) {
             Icon(EditorIcons.Export, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -458,6 +461,15 @@ private fun PreviewSurface(preview: PreviewController, canvas: CanvasAspect) {
     val description = stringResource(R.string.preview_description)
     AndroidView(
         factory = { ctx -> SurfaceView(ctx).also(preview::attach) },
+        // The drawing buffer keeps one size per canvas shape and Android scales it to the view. A paused
+        // player draws no new frame when its surface changes size, so opening a tool panel left it black.
+        update = { view ->
+            val shortest = minOf(canvas.widthRatio, canvas.heightRatio)
+            view.holder.setFixedSize(
+                PREVIEW_SHORT_SIDE * canvas.widthRatio / shortest,
+                PREVIEW_SHORT_SIDE * canvas.heightRatio / shortest,
+            )
+        },
         modifier = Modifier
             .padding(horizontal = 8.dp, vertical = 4.dp)
             .aspectRatio(canvas.widthRatio.toFloat() / canvas.heightRatio)
@@ -491,7 +503,6 @@ private fun TransportBar(
     snapEnabled: Boolean,
     onToggleSnap: () -> Unit,
     onTogglePlay: () -> Unit,
-    onUndo: () -> Unit,
     onZoomOut: () -> Unit,
     onZoomIn: () -> Unit,
 ) {
@@ -521,16 +532,15 @@ private fun TransportBar(
             }
         }
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onToggleSnap, modifier = TRANSPORT_BUTTON) {
+            IconButton(onClick = onToggleSnap) {
                 Icon(
                     EditorIcons.Magnet,
                     contentDescription = stringResource(if (snapEnabled) R.string.snap_on else R.string.snap_off),
                     tint = if (snapEnabled) Palette.Accent else Palette.TextSecondary,
                 )
             }
-            IconButton(onClick = onZoomOut, modifier = TRANSPORT_BUTTON) { Icon(EditorIcons.Remove, contentDescription = stringResource(R.string.zoom_out)) }
-            IconButton(onClick = onZoomIn, modifier = TRANSPORT_BUTTON) { Icon(EditorIcons.Add, contentDescription = stringResource(R.string.zoom_in)) }
-            IconButton(onClick = onUndo, modifier = TRANSPORT_BUTTON) { Icon(EditorIcons.Undo, contentDescription = stringResource(R.string.undo)) }
+            IconButton(onClick = onZoomOut) { Icon(EditorIcons.Remove, contentDescription = stringResource(R.string.zoom_out)) }
+            IconButton(onClick = onZoomIn) { Icon(EditorIcons.Add, contentDescription = stringResource(R.string.zoom_in)) }
         }
     }
 }
@@ -670,6 +680,11 @@ private fun ToolPanel(
     Column(Modifier.fillMaxWidth().background(Palette.Panel)) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(tab.toolLabel), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            resetFor(tab)?.let { reset ->
+                TextButton(onClick = { actions.onReset(reset) }, enabled = reset(clip) != clip) {
+                    Text(stringResource(R.string.reset))
+                }
+            }
             IconButton(onClick = onDone) { Icon(EditorIcons.Check, contentDescription = stringResource(R.string.tool_done)) }
         }
         Box(Modifier.heightIn(max = PANEL_MAX_HEIGHT).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp)) {
